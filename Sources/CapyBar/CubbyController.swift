@@ -77,6 +77,13 @@ final class CubbyController {
     @ObservationIgnored var takeKeyboard: (() -> Void)?
     /// Opens the panel (set by the status item), to show why a click on an icon failed.
     @ObservationIgnored var showPanel: (() -> Void)?
+    /// Shows CapyBar's copy of a hidden app's menu over the panel at the item's icon, or under
+    /// the capybara with the panel closed (set by the status item). `choose` gets the handle of
+    /// the entry picked; nothing is called on cancel.
+    @ObservationIgnored var showMenuCopy:
+        ((_ entries: [MenuCopyEntry], _ itemID: String, _ choose: @escaping @MainActor (Int) -> Void) -> Void)?
+    /// Closes the panel (set by the status item): a click that tried the copy left it open.
+    @ObservationIgnored var closePanel: (() -> Void)?
     /// Called when the shortcut changes, so the status item's tooltip can show it.
     @ObservationIgnored var onHotkeyChange: (() -> Void)?
 
@@ -1270,8 +1277,67 @@ final class CubbyController {
         isBusy = false
     }
 
-    /// Reveals the item's app for a moment, opens its menu, hides it again once closed.
+    /// Whether a left click on the item tries CapyBar's copy of its menu first; the panel
+    /// stays open for it.
+    func offersMenuCopy(_ item: MenuBarItem) -> Bool {
+        MenuCopy.isOffered(
+            isPaused: isPaused, isHidden: hidden.contains(item.bundleID), isRevealed: revealed.contains(item.bundleID))
+    }
+
+    /// A left click shows CapyBar's copy of the item's menu when the app keeps its menu
+    /// readable while closed, so the icon never comes back into the menu bar. Otherwise, and
+    /// for a right click, the panel closes and the icon is revealed and pressed (`reveal`).
     func open(_ item: MenuBarItem, secondary: Bool = false) {
+        guard !secondary, offersMenuCopy(item) else { return reveal(item, secondary: secondary) }
+        guard canReveal() else { return }
+        isBusy = true
+        notes.clearReport()
+        revealQueue.async { [weak self] in
+            let read = MenuCopy.read(item)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                isBusy = false
+                switch read {
+                case .success(let copy):
+                    logger.info(
+                        "menu of \(item.bundleID, privacy: .public): copy, \(copy.count) entries, truncated \(copy.truncated)"
+                    )
+                    showMenuCopy?(copy.entries, item.id) { [weak self] handle in
+                        self?.press(handle, of: copy, item: item)
+                    }
+                case .failure(let miss):
+                    logger.info(
+                        "menu of \(item.bundleID, privacy: .public): reveal, \(miss.rawValue, privacy: .public)")
+                    // The revealed icon's menu opens in the menu bar, not over the panel.
+                    closePanel?()
+                    reveal(item, secondary: false)
+                }
+            }
+        }
+    }
+
+    /// Performs the entry chosen in the copy. If the app refuses (not a timeout), its icon is revealed so
+    /// the real menu opens instead.
+    private func press(_ handle: Int, of copy: MenuCopy, item: MenuBarItem) {
+        // The copy can stay open for minutes: the app may be gone, or its pid reused.
+        guard AppIdentity.isRunning(item.bundleID, pid: item.pid) else { return rebuildEntries() }
+        revealQueue.async { [weak self] in
+            let error = copy.press(handle)
+            guard error != .success else { return }
+            Task { @MainActor [weak self] in
+                // A timeout counts as done: the app may be showing a dialog, and a second
+                // press could do the entry twice.
+                let done = error == .cannotComplete
+                logger.info(
+                    "menu of \(item.bundleID, privacy: .public): press \(error.rawValue), \(done ? "counted as done" : "reveal", privacy: .public)"
+                )
+                if !done { self?.reveal(item, secondary: false) }
+            }
+        }
+    }
+
+    /// Reveals the item's app for a moment, opens its menu, hides it again once closed.
+    private func reveal(_ item: MenuBarItem, secondary: Bool) {
         guard canReveal() else { return }
         beginReveal(item.bundleID)
         apply { [weak self] in self?.press(item, secondary: secondary) }

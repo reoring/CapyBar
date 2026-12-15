@@ -23,6 +23,10 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     private var keyMonitor: Any?
     /// Takes the keys that may type and gives back text in any language (`SearchInput`).
     private let searchInput = SearchInput()
+    /// Where each icon sits in the panel, by entry ID, so a menu copy opens at its icon.
+    private var cellFrames: [String: CGRect] = [:]
+    /// The pending menu copy was asked for from the open panel, so it is dropped if the panel is gone.
+    private var copyFromPanel = false
     init(controller: CubbyController) {
         self.controller = controller
         super.init()
@@ -41,6 +45,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
                 open: { [weak self] entry, secondary in self?.openEntry(entry, secondary: secondary) },
                 openVPN: { [weak self] in self?.openVPN() },
                 openCapture: { [weak self] in self?.openCapture() },
+                cellMoved: { [weak self] id, frame in self?.cellFrames[id] = frame },
                 searchInput: searchInput))
         // Without this NSPopover lays itself out for its default 320×320 content and keeps
         // the bottom edge when SwiftUI shrinks it, so the panel hangs far below the icon.
@@ -59,6 +64,10 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         HotkeyCenter.shared.onPress = { [weak self] in self?.hotkeyPressed() }
         controller.takeKeyboard = { [weak self] in self?.takeKeyboard() }
         controller.showPanel = { [weak self] in self?.showReason() }
+        controller.showMenuCopy = { [weak self] entries, itemID, choose in
+            self?.showMenuCopy(entries, at: itemID, choose: choose)
+        }
+        controller.closePanel = { [weak self] in self?.closeThen {} }
         controller.onHotkeyChange = { [weak self] in self?.updateToolTip() }
         controller.onVPNChange = { [weak self] in self?.statusChanged() }
         controller.onCaptureChange = { [weak self] in self?.statusChanged() }
@@ -88,6 +97,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     func popoverDidClose(_ notification: Notification) {
         outsideClicks?.stop()
         stopKeyMonitor()
+        // cellFrames stays: the panel's view is kept, and an icon that didn't move reports no new frame on reopen.
         searchInput.discard()
         lastClose = Date()
         controller.showsSettings = false
@@ -220,13 +230,22 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         updateToolTip()
     }
 
-    /// Opens an entry; `secondary` for a right click (see `CubbyController.open`).
+    /// Opens an entry; `secondary` for a right click (see `CubbyController.open`). An entry
+    /// that may get a menu copy keeps the panel open: the copy opens over it, and the
+    /// controller closes the panel itself if it has to reveal the icon instead.
     private func openEntry(_ entry: CubbyController.PanelEntry, secondary: Bool) {
-        closeThen { controller.open(entry, secondary: secondary) }
+        if !secondary, let item = entry.item, controller.offersMenuCopy(item) {
+            copyFromPanel = true
+            controller.open(entry)
+        } else {
+            copyFromPanel = false
+            closeThen { controller.open(entry, secondary: secondary) }
+        }
     }
 
     /// The VPN row in the panel: like an icon, it closes the panel and opens the menu.
     private func openVPN() {
+        copyFromPanel = false
         closeThen { controller.openVPNApp() }
     }
 
@@ -366,6 +385,72 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         statusItem.menu = menu
         button.performClick(nil)
         statusItem.menu = nil
+    }
+
+    /// Shows CapyBar's copy of a hidden app's menu over the open panel, under the item's icon.
+    /// With the panel closed (the VPN row, or closed during the read) it opens under the
+    /// capybara, placed like `showMenu`. Each item carries `choose`, so the copy and the app's
+    /// titles go with the menu.
+    private func showMenuCopy(
+        _ entries: [MenuCopyEntry], at itemID: String, choose: @escaping @MainActor (Int) -> Void
+    ) {
+        // Tracking blocks, and would hold every other main-queue job while the caller is one.
+        RunLoop.main.perform {
+            MainActor.assumeIsolated { self.popUp(self.menuCopy(entries, choose: choose), at: itemID) }
+        }
+    }
+
+    private func popUp(_ menu: NSMenu, at itemID: String) {
+        let fromPanel = copyFromPanel
+        copyFromPanel = false
+        guard popover.isShown, let view = popover.contentViewController?.view else {
+            // The user closed the panel during the read: the copy would only steal focus.
+            if fromPanel { return }
+            guard let button = statusItem.button else { return }
+            statusItem.menu = menu
+            button.performClick(nil)
+            statusItem.menu = nil
+            return
+        }
+        // Clicks in the copy, or the one that dismisses it, belong to the copy, not the panel.
+        outsideClicks?.stop()
+        // Frames are from SwiftUI, top-left origin; the menu's top-left goes at the cell's bottom-left.
+        // No known cell (filtered out or moved during the read): drop in near the panel's top.
+        let at = cellFrames[itemID].map { CGPoint(x: $0.minX, y: $0.maxY) } ?? CGPoint(x: view.bounds.midX, y: 40)
+        let y = view.isFlipped ? at.y : view.bounds.height - at.y
+        menu.popUp(positioning: nil, at: NSPoint(x: at.x, y: y), in: view)
+        // Dismissed without a choice: the panel stays and listens again.
+        if popover.isShown { outsideClicks?.start() }
+    }
+
+    private func menuCopy(_ entries: [MenuCopyEntry], choose: @escaping @MainActor (Int) -> Void) -> NSMenu {
+        let menu = NSMenu()
+        // The app decides what is enabled, not CapyBar's responder chain.
+        menu.autoenablesItems = false
+        for entry in entries {
+            if entry.isSeparator {
+                menu.addItem(.separator())
+                continue
+            }
+            let item = menu.addItem(withTitle: entry.title, action: nil, keyEquivalent: "")
+            item.isEnabled = entry.isEnabled
+            item.state = entry.isChecked ? .on : .off
+            if entry.children.isEmpty {
+                item.target = self
+                item.action = #selector(copyChosen(_:))
+                item.tag = entry.handle
+                item.representedObject = choose
+            } else {
+                item.submenu = menuCopy(entry.children, choose: choose)
+            }
+        }
+        return menu
+    }
+
+    /// The entry is done, so the panel closes, as it does after any other open.
+    @objc private func copyChosen(_ sender: NSMenuItem) {
+        let choose = sender.representedObject as? @MainActor (Int) -> Void
+        closeThen { choose?(sender.tag) }
     }
 
     @objc private func pause() { controller.isPaused = true }

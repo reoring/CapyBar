@@ -15,6 +15,8 @@ struct PanelView: View {
     let open: (CubbyController.PanelEntry, Bool) -> Void
     let openVPN: () -> Void
     let openCapture: () -> Void
+    /// Reports where an icon sits in the panel (`PanelView.space`), by entry ID.
+    let cellMoved: (String, CGRect?) -> Void
     /// Takes typing from the system's text input (`SearchInput`).
     let searchInput: SearchInput
 
@@ -88,8 +90,12 @@ struct PanelView: View {
         }
         .padding(PanelMetrics.padding)
         .frame(width: PanelMetrics.width)
+        // The panel's own space: it fills the popover, so AppKit can place a menu at an icon.
+        .coordinateSpace(.named(Self.space))
         .background(SearchInputHost(input: searchInput).accessibilityHidden(true))
     }
+
+    nonisolated static let space = "panel"
 
     private var isReady: Bool { controller.isReady }
 
@@ -145,7 +151,7 @@ struct PanelView: View {
         } else if controller.panelEntries.isEmpty {
             EmptyCubby(controller: controller)
         } else {
-            IconGrid(controller: controller, open: open)
+            IconGrid(controller: controller, open: open, cellMoved: cellMoved)
         }
     }
 }
@@ -219,6 +225,7 @@ extension View {
 private struct IconGrid: View {
     let controller: CubbyController
     let open: (CubbyController.PanelEntry, Bool) -> Void
+    let cellMoved: (String, CGRect?) -> Void
     @State private var hovered: String?
 
     var body: some View {
@@ -241,6 +248,12 @@ private struct IconGrid: View {
                     .buttonStyle(.borderless)
                     .focusable(false)
                     .disabled(controller.isBusy)
+                    .onGeometryChange(for: CGRect.self) {
+                        $0.frame(in: .named(PanelView.space))
+                    } action: {
+                        cellMoved(entry.id, $0)
+                    }
+                    .onDisappear { cellMoved(entry.id, nil) }
                     .onHover { isInside in
                         if isInside {
                             hovered = entry.id
