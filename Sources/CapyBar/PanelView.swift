@@ -187,8 +187,8 @@ private struct GearButton: View {
     /// Not for scanning: every open rescans, and a spinner that comes and goes with it
     /// would flicker. An empty cubby says "Looking for icons…" instead.
     @ViewBuilder private var glyph: some View {
-        if controller.isBusy {
-            ProgressView().controlSize(.small)
+        if controller.isBusy || controller.menuCopySession?.isSlow == true {
+            ArcSpinner()
         } else {
             Image(systemName: "gearshape")
                 .font(.system(size: 15))
@@ -278,6 +278,9 @@ private struct IconGrid: View {
     private func plate(_ entry: CubbyController.PanelEntry, at position: Int) -> Color {
         let navigator = controller.navigator
         if navigator.isOnIcons, navigator.selection == position { return .accentColor.opacity(0.3) }
+        // The icon whose menu copy is coming or open stays lit, as in the menu bar: the
+        // pointer may already be on the copy.
+        if controller.menuCopySession?.itemID == entry.id { return .primary.opacity(0.08) }
         return hovered == entry.id && !controller.isBusy ? .primary.opacity(0.08) : .clear
     }
 }
@@ -591,6 +594,45 @@ private struct SearchField: View {
     private var marked: String { controller.navigator.markedText }
     private var completion: String? { query.isEmpty ? nil : controller.navigator.completion }
     @State private var lastEdit = Date()
+}
+
+/// A thin arc turning on a faint ring, drawn like the gear it stands in for: the system's
+/// spinning spokes look foreign next to the panel's symbols. Turns only while shown.
+private struct ArcSpinner: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// One turn, in seconds.
+    private static let period = 0.9
+    private static let size: CGFloat = 14
+    private static let lineWidth: CGFloat = 1.75
+
+    var body: some View {
+        Group {
+            if reduceMotion {
+                ring(angle: .zero)
+            } else {
+                TimelineView(.animation) { context in
+                    let turn =
+                        context.date.timeIntervalSinceReferenceDate
+                        .truncatingRemainder(dividingBy: Self.period) / Self.period
+                    ring(angle: .degrees(turn * 360))
+                }
+            }
+        }
+        .accessibilityHidden(true)
+    }
+
+    private func ring(angle: Angle) -> some View {
+        ZStack {
+            Circle()
+                .stroke(.secondary.opacity(0.25), lineWidth: Self.lineWidth)
+            Circle()
+                .trim(from: 0, to: 0.28)
+                .stroke(.secondary, style: StrokeStyle(lineWidth: Self.lineWidth, lineCap: .round))
+                .rotationEffect(angle)
+        }
+        .frame(width: Self.size, height: Self.size)
+    }
 }
 
 /// Blinks like the system caret, solid again after each keystroke. Steady with Reduce

@@ -57,6 +57,27 @@ final class CubbyController {
     private(set) var appOrder: [String]
     private(set) var isScanning = false
     private(set) var isBusy = false
+    /// A menu copy being read, or open over the panel (see `open`).
+    struct MenuCopySession {
+        /// Tells this read from a later one, even of the same icon.
+        let request: Int
+        let itemID: String
+        /// Asked for from the open panel: closing the panel drops it.
+        let fromPanel: Bool
+        /// The menu is still being read; false once the copy is on its way or open.
+        var isReading = true
+        /// The read has taken longer than `slowMenuRead`, so the gear shows a spinner.
+        var isSlow = false
+    }
+    /// The menu copy being read or open. The panel keeps its look meanwhile: only its icon
+    /// stays lit.
+    private(set) var menuCopySession: MenuCopySession?
+    /// A fast read shows no spinner at all: a spinner that comes and goes at once would flicker.
+    static let slowMenuRead: Duration = .milliseconds(300)
+    @ObservationIgnored private var menuCopyRequests = 0
+    @ObservationIgnored private var isPanelOpen = false
+    /// Nothing is being opened: a click, Return or the clock may start something now.
+    var acceptsOpen: Bool { !isBusy && menuCopySession == nil }
     /// A move to /Applications started from the panel is under way.
     private(set) var isMoving = false
     /// The last thing that happened, until the panel has shown it (see `PanelNotes`).
@@ -82,7 +103,8 @@ final class CubbyController {
     /// the entry picked; nothing is called on cancel.
     @ObservationIgnored var showMenuCopy:
         ((_ entries: [MenuCopyEntry], _ itemID: String, _ choose: @escaping @MainActor (Int) -> Void) -> Void)?
-    /// Closes the panel (set by the status item): a click that tried the copy left it open.
+    /// Closes the panel if it is open (set by the status item). A click on an entry leaves the
+    /// panel to `open`, which keeps it for the menu copy and closes it otherwise.
     @ObservationIgnored var closePanel: (() -> Void)?
     /// Called when the shortcut changes, so the status item's tooltip can show it.
     @ObservationIgnored var onHotkeyChange: (() -> Void)?
@@ -349,6 +371,7 @@ final class CubbyController {
     /// selected, so typing and Return both work at once.
     func panelOpened(fromKeyboard: Bool) {
         if fromKeyboard { navigator.openSearch() }
+        isPanelOpen = true
         // Before Accessibility is granted the panel shows the request instead of notes.
         notes.panelOpened(showsNotes: isReady)
     }
@@ -358,6 +381,9 @@ final class CubbyController {
 
     /// The panel closed: what it showed has been seen. Safe to call more than once.
     func panelClosed() {
+        isPanelOpen = false
+        // A copy asked for from the panel would open over nothing, or over a panel opened since.
+        if menuCopySession?.fromPanel == true { menuCopySession = nil }
         navigator.reset()
         notes.panelClosed()
         refusedHotkey = nil
@@ -912,7 +938,7 @@ final class CubbyController {
 
     /// Not while an icon's menu is being opened: that reveal owns the restriction.
     private func liftForClock() -> Bool {
-        guard isTrusted, !isBusy, restriction.suspend() else { return false }
+        guard isTrusted, acceptsOpen, restriction.suspend() else { return false }
         clockLift = watchLift()
         return true
     }
@@ -1187,12 +1213,16 @@ final class CubbyController {
     // MARK: - Opening a hidden item
 
     /// What a click on a panel entry does. `secondary` (a right click) asks for the
-    /// item's right-click menu; an app not running just launches either way.
+    /// item's right-click menu; an app not running just launches either way. The panel
+    /// closes first, unless the item's menu copy opens over it.
     func open(_ entry: PanelEntry, secondary: Bool = false) {
         lastClick = .now
         if let item = entry.item {
             open(item, secondary: secondary)
-        } else if let pid = entry.pid {
+            return
+        }
+        closePanel?()
+        if let pid = entry.pid {
             openUnscanned(bundleID: entry.bundleID, pid: pid, secondary: secondary)
         } else {
             launch(entry.bundleID)
@@ -1277,37 +1307,52 @@ final class CubbyController {
         isBusy = false
     }
 
-    /// Whether a left click on the item tries CapyBar's copy of its menu first; the panel
-    /// stays open for it.
-    func offersMenuCopy(_ item: MenuBarItem) -> Bool {
-        MenuCopy.isOffered(
-            isPaused: isPaused, isHidden: hidden.contains(item.bundleID), isRevealed: revealed.contains(item.bundleID))
-    }
-
     /// A left click shows CapyBar's copy of the item's menu when the app keeps its menu
     /// readable while closed, so the icon never comes back into the menu bar. Otherwise, and
     /// for a right click, the panel closes and the icon is revealed and pressed (`reveal`).
     func open(_ item: MenuBarItem, secondary: Bool = false) {
-        guard !secondary, offersMenuCopy(item) else { return reveal(item, secondary: secondary) }
+        let offersCopy = MenuCopy.isOffered(
+            isPaused: isPaused, isHidden: hidden.contains(item.bundleID), isRevealed: revealed.contains(item.bundleID))
+        guard !secondary, offersCopy else {
+            closePanel?()
+            return reveal(item, secondary: secondary)
+        }
         guard canReveal() else { return }
-        isBusy = true
-        notes.clearReport()
+        // Not `isBusy`: the panel stays open and must not change its look on every click.
+        // Notes stay too, so the panel keeps its height under the copy.
+        menuCopyRequests += 1
+        let request = menuCopyRequests
+        menuCopySession = MenuCopySession(request: request, itemID: item.id, fromPanel: isPanelOpen)
+        Task { [weak self] in
+            try? await Task.sleep(for: Self.slowMenuRead)
+            // Not once the read is done: the copy may be open by now, and a spinner under it
+            // would say the panel is still busy.
+            guard let self, menuCopySession?.request == request, menuCopySession?.isReading == true else {
+                return
+            }
+            menuCopySession?.isSlow = true
+        }
         revealQueue.async { [weak self] in
             let read = MenuCopy.read(item)
             Task { @MainActor [weak self] in
-                guard let self else { return }
-                isBusy = false
+                // The panel closed during the read: the user has moved on.
+                guard let self, menuCopySession?.request == request else { return }
+                menuCopySession?.isReading = false
+                menuCopySession?.isSlow = false
                 switch read {
                 case .success(let copy):
                     logger.info(
-                        "menu of \(item.bundleID, privacy: .public): copy, \(copy.count) entries, truncated \(copy.truncated)"
+                        "menu of \(item.bundleID, privacy: .public): copy, \(copy.entries.count) entries, truncated \(copy.truncated)"
                     )
+                    // The session stays until the copy closes (`menuCopyClosed`): the icon stays lit
+                    // under it, as a menu bar icon does under its menu.
                     showMenuCopy?(copy.entries, item.id) { [weak self] handle in
                         self?.press(handle, of: copy, item: item)
                     }
                 case .failure(let miss):
                     logger.info(
                         "menu of \(item.bundleID, privacy: .public): reveal, \(miss.rawValue, privacy: .public)")
+                    menuCopySession = nil
                     // The revealed icon's menu opens in the menu bar, not over the panel.
                     closePanel?()
                     reveal(item, secondary: false)
@@ -1343,9 +1388,17 @@ final class CubbyController {
         apply { [weak self] in self?.press(item, secondary: secondary) }
     }
 
+    /// The menu copy of `itemID` was shown and closed, or will not be shown (called by the
+    /// status item). The icon goes back to normal, and the next click may open something.
+    func menuCopyClosed(of itemID: String) {
+        // A late call must not end a copy asked for since.
+        guard menuCopySession?.itemID == itemID else { return }
+        menuCopySession = nil
+    }
+
     /// Not while another reveal runs, and only with Accessibility.
     private func canReveal() -> Bool {
-        guard !isBusy else { return false }
+        guard acceptsOpen else { return false }
         // A reveal sent while lifted for the clock would wait for Notification Center.
         restoreAfterLift()
         guard isTrusted else {

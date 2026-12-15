@@ -25,9 +25,9 @@ public struct MenuCopyEntry: Sendable, Equatable {
 
 /// What one menu item says about itself.
 package struct MenuItemInfo {
-    package var title: String
-    package var isEnabled: Bool
-    package var isChecked: Bool
+    package let title: String
+    package let isEnabled: Bool
+    package let isChecked: Bool
 
     package init(title: String, isEnabled: Bool, isChecked: Bool) {
         self.title = title
@@ -53,8 +53,6 @@ public struct MenuCopy: @unchecked Sendable {
     public let truncated: Bool
     /// The original element of every entry, indexed by `MenuCopyEntry.handle`.
     let elements: [AXUIElement]
-
-    public var count: Int { elements.count }
 
     /// Levels of submenus kept, the top level included.
     static let maxDepth = 4
