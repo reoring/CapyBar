@@ -56,6 +56,11 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         popover.animates = false
         popover.delegate = self
 
+        // While the user adds CapyBar in System Settings, the steps stay on screen: a
+        // transient popover would close the moment System Settings comes to the front.
+        controller.onAddingAccessChange = { [weak self] isAdding in
+            self?.popover.behavior = isAdding ? .applicationDefined : .transient
+        }
         controller.onTrustGranted = { [weak self] in
             guard let self else { return }
             // An open panel now shows its notes instead of the request: they are seen.
@@ -85,7 +90,15 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
                 return [popover.contentViewController?.view.window?.frame, statusItem.button?.window?.frame]
                     .compactMap { $0 } + NSApp.windows.filter(\.isVisible).map(\.frame)
             },
-            onOutsideClick: { [weak self] in self?.popover.performClose(nil) }
+            onOutsideClick: { [weak self] in
+                guard let self else { return }
+                // Clicks in System Settings are the steps being followed: keep watching.
+                if controller.isAddingAccess {
+                    outsideClicks?.start()
+                } else {
+                    popover.performClose(nil)
+                }
+            }
         )
     }
 

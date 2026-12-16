@@ -263,7 +263,7 @@ private struct AppRow: View {
 /// "GitHub" next to the version: as quiet as the version itself, underlined on hover.
 /// Opens in the browser, so CapyBar itself makes no request.
 private struct RepositoryLink: View {
-    @State private var isHovered = false
+    @ViewState private var isHovered = false
 
     var body: some View {
         Button("GitHub") { NSWorkspace.shared.open(UpdateCheck.repositoryURL) }
@@ -281,7 +281,7 @@ private struct RepositoryLink: View {
 /// out of the way, instead of hints in the panel itself.
 private struct TipsButton: View {
     let hotkey: KeyCombo?
-    @State private var isShown = false
+    @ViewState private var isShown = false
 
     var body: some View {
         Button {
@@ -354,7 +354,7 @@ private struct TipsButton: View {
 /// press the keys. Escape cancels, Delete removes it.
 private struct ShortcutRow: View {
     let controller: CubbyController
-    @State private var monitor: Any?
+    @ViewState private var monitor: Any?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -529,7 +529,7 @@ private struct TileButtonStyle: ButtonStyle {
 
     private struct Tile: View {
         let configuration: Configuration
-        @State private var isHovered = false
+        @ViewState private var isHovered = false
 
         var body: some View {
             let shape = RoundedRectangle(cornerRadius: SettingsMetrics.cornerRadius)

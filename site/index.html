@@ -759,7 +759,7 @@ footer a:hover { color: var(--belly); }
         <div>
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="7.5" r="1.4" fill="currentColor" stroke="none"/><path d="M8.5 10.5h7M12 10.5V18M9.5 18l2.5-3.5 2.5 3.5"/></svg>
           <dt>One permission</dt>
-          <dd>Accessibility only. No Screen Recording, no Input Monitoring.</dd>
+          <dd>Only to see and click menu bar icons. No Screen Recording, no Input Monitoring.</dd>
         </div>
         <div>
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/></svg>
@@ -790,7 +790,7 @@ footer a:hover { color: var(--belly); }
       <h2>Install in a minute</h2>
       <ol class="steps">
         <li><b>Download and open it</b><span><a href="https://github.com/stepn1k/CapyBar/releases/latest/download/CapyBar.zip">CapyBar.zip</a> moves itself into Applications. It needs macOS&nbsp;27.</span></li>
-        <li><b>Allow Accessibility</b><span>macOS asks once. It's the only permission CapyBar uses.</span></li>
+        <li><b>Grant access</b><span>CapyBar shows you the steps.</span></li>
         <li><b>Pick the apps to hide</b><span>Switch them on in the list. Their icons leave the menu bar right away.</span></li>
       </ol>
       <div class="install-brew">
@@ -823,6 +823,10 @@ brew install --cask stepn1k/capybar/capybar</code></pre><button class="copy" typ
       <details>
         <summary>Can a macOS update break CapyBar?</summary>
         <p>It can, because CapyBar uses a private part of macOS. If that changes, CapyBar stops hiding and every icon stays visible until CapyBar is updated.</p>
+      </details>
+      <details>
+        <summary>Why are the macOS warnings so scary?</summary>
+        <p>From macOS 27.3, every app that controls other apps gets these warnings. They list everything the permission could allow, not what CapyBar does. CapyBar only finds menu bar icons and opens their menus. It doesn’t read your files, messages or what you type. <a href="https://github.com/stepn1k/CapyBar/blob/main/SECURITY.md#what-capybar-can-access">See everything CapyBar can access</a>.</p>
       </details>
       <details>
         <summary>Is it really free?</summary>

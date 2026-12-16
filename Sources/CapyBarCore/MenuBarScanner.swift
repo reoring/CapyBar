@@ -46,20 +46,7 @@ public enum MenuBarScanner {
     /// sweep for one timeout per element. A healthy read takes about 15 ms.
     static let slotBudget: Duration = .milliseconds(500)
 
-    public static var isTrusted: Bool { AXIsProcessTrusted() }
-
-    public static func requestTrust() {
-        // A literal instead of `kAXTrustedCheckOptionPrompt`: that global is a mutable
-        // `var` in the SDK, which Swift 6 rejects as shared mutable state.
-        let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
-        _ = AXIsProcessTrustedWithOptions(options)
-    }
-
-    public static func openAccessibilitySettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-            NSWorkspace.shared.open(url)
-        }
-    }
+    public static var isTrusted: Bool { AccessibilityTrust.isTrusted }
 
     /// Status items of every given app plus the apps whose icon is folded behind the
     /// overflow arrow, or nil when Accessibility is not granted. MenuBarAgent is read on
