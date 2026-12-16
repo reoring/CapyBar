@@ -36,6 +36,8 @@ struct PanelView: View {
         }
         .padding(PanelMetrics.padding)
         .frame(width: PanelMetrics.width)
+        // The click that activates the panel should also act on the control under it.
+        .allowsWindowActivationEvents()
         // The panel's own space: it fills the popover, so AppKit can place a menu at an icon.
         .coordinateSpace(.named(Self.space))
     }
@@ -310,6 +312,9 @@ private struct SecondaryClickCatcher: NSViewRepresentable {
 
     final class CatcherView: NSView {
         var action: (() -> Void)?
+
+        // Control-clicks land on this AppKit view, outside SwiftUI's gesture handling.
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
         override func hitTest(_ point: NSPoint) -> NSView? {
             guard let event = NSApp.currentEvent, Self.isSecondary(event) else { return nil }

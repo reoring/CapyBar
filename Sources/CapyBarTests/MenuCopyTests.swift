@@ -1,8 +1,33 @@
+import AppKit
 import CapyBarCore
 import Foundation
 
 @MainActor
 func menuCopyTests() {
+    section("MenuCopy: activation during tracking")
+    func interrupted(
+        wasFrontmost: Bool = false, selected: Bool = false, elapsed: TimeInterval = 0.037,
+        event: NSEvent.EventType? = nil
+    ) -> Bool {
+        MenuCopy.mayHaveLostTracking(wasFrontmost: wasFrontmost, selected: selected, elapsed: elapsed, event: event)
+    }
+    check(interrupted(), "check for activation when the first menu vanished immediately")
+    check(!interrupted(wasFrontmost: true), "already in front: a quick dismissal stands")
+    check(!interrupted(selected: true), "never reopen after a choice")
+    check(interrupted(elapsed: 0.099), "just under 100 ms can still be an interruption")
+    check(!interrupted(elapsed: 0.1), "a menu that stayed open is dismissed normally")
+    check(!interrupted(event: .keyDown), "a quick Escape dismisses the menu")
+    check(!interrupted(event: .leftMouseDown), "a quick left click dismisses the menu")
+    check(!interrupted(event: .rightMouseDown), "a quick right click dismisses the menu")
+    check(!interrupted(event: .otherMouseDown), "another mouse button dismisses the menu")
+    check(interrupted(event: .mouseMoved), "moving the pointer does not dismiss the menu")
+
+    section("MenuCopy: the next turn")
+    check(MenuCopy.canRetry(panelShown: true, isFrontmost: true, buttons: 0), "CapyBar came to the front")
+    check(!MenuCopy.canRetry(panelShown: true, isFrontmost: false, buttons: 0), "another app is in front")
+    check(!MenuCopy.canRetry(panelShown: false, isFrontmost: true, buttons: 0), "the panel closed")
+    check(!MenuCopy.canRetry(panelShown: true, isFrontmost: true, buttons: 2), "a mouse button is still down")
+
     section("MenuCopy.build")
 
     /// A fake menu tree: menus list their items, an item may hold a submenu.

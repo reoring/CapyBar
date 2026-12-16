@@ -46,6 +46,25 @@ public struct MenuCopy: @unchecked Sendable {
         !isPaused && isHidden
     }
 
+    /// On macOS 27, opening a menu while another app is in front can bring
+    /// CapyBar forward and immediately cancel the menu. Only a brief, empty
+    /// tracking session warrants checking whether that switch took place.
+    package static func mayHaveLostTracking(
+        wasFrontmost: Bool, selected: Bool, elapsed: TimeInterval, event: NSEvent.EventType?
+    ) -> Bool {
+        guard !wasFrontmost, !selected, elapsed < 0.1 else { return false }
+        // Respect even a very quick Escape or click during tracking.
+        switch event {
+        case .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown: return false
+        default: return true
+        }
+    }
+
+    /// Checked on the next turn, after AppKit has had a chance to activate us.
+    package static func canRetry(panelShown: Bool, isFrontmost: Bool, buttons: Int) -> Bool {
+        panelShown && isFrontmost && buttons == 0
+    }
+
     public enum Miss: String, Error, Sendable {
         case notFound = "item-not-found"
         case noMenu = "no-menu"

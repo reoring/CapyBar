@@ -1,6 +1,9 @@
 import AppKit
 import CapyBarCore
 import SwiftUI
+import os
+
+private let logger = Log.logger("panel")
 
 @MainActor
 final class StatusItemController: NSObject, NSPopoverDelegate {
@@ -16,9 +19,9 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     private var lastClose = Date.distantPast
     private var outsideClicks: OutsideClickWatcher?
     private var icon: CapybaraIconAnimator?
-    /// The app that was in front before the shortcut opened the panel; it gets the
-    /// keyboard back when the panel closes.
+    /// The app that was in front when the panel opened gets the keyboard back on close.
     private var previousApp: NSRunningApplication?
+    private var awaitingActivation = false
     /// Watches key-downs while the panel is open (see `panelKey`).
     private var keyMonitor: Any?
     private let searchField = SearchTextField()
@@ -87,11 +90,14 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     }
 
     func popoverWillShow(_ notification: Notification) {
+        // The panel may stay in the background, especially when it reopens after an error.
+        popover.contentViewController?.view.window?.allowsToolTipsWhenApplicationIsInactive = true
         icon?.face(true)
         startKeyMonitor()
     }
 
     func popoverWillClose(_ notification: Notification) {
+        awaitingActivation = false
         icon?.face(false)
     }
 
@@ -276,30 +282,50 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         action()
     }
 
-    /// Remembers the app in front, unless it is CapyBar, to give it the keyboard back
-    /// when the panel closes.
-    private func rememberFrontApp() {
-        let front = NSWorkspace.shared.frontmostApplication
-        previousApp = front?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : front
+    private var isFrontmost: Bool {
+        NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier
+    }
+
+    /// A status-item popover can take the keyboard while another app stays in front.
+    /// Request activation before showing it, while AppKit still sees us as inactive.
+    private func requestActivation() {
+        guard !isFrontmost else { return }
+        awaitingActivation = true
+        NSApp.activate()
     }
 
     /// Shows the panel under the capybara and starts watching for clicks outside it.
-    private func present(fromKeyboard: Bool, under button: NSStatusBarButton) {
+    private func present(fromKeyboard: Bool, under button: NSStatusBarButton, activate: Bool) {
+        let front = NSWorkspace.shared.frontmostApplication
+        previousApp = front?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : front
+        if activate { requestActivation() }
         controller.panelOpened(fromKeyboard: fromKeyboard)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         outsideClicks?.start()
+        if activate { focusPanel() }
     }
 
-    /// CapyBar runs in the background, so its panel gets no keystrokes until it is
-    /// activated. The app in front is remembered and activated again on close.
+    /// Recording a shortcut also needs the keyboard in a panel shown after an error.
     private func takeKeyboard() {
-        if !NSApp.isActive {
-            rememberFrontApp()
-            NSApp.activate()
-        }
-        let window = popover.contentViewController?.view.window
-        window?.makeKey()
+        requestActivation()
+        focusPanel()
+    }
+
+    private func focusPanel() {
+        popover.contentViewController?.view.window?.makeKey()
         searchField.takeFocus()
+    }
+
+    /// Activation can finish after the first makeKey(). Retry once for this opening
+    /// only, leaving an alert or a menu that opened in the meantime alone.
+    func finishPanelActivation() {
+        guard awaitingActivation else { return }
+        awaitingActivation = false
+        guard popover.isShown, let window = popover.contentViewController?.view.window,
+            window.isVisible, !window.isKeyWindow, window.attachedSheet == nil,
+            NSApp.modalWindow == nil, controller.menuCopySession == nil
+        else { return }
+        window.makeKey()
     }
 
     /// Opens the panel, on the app list when asked to or when nothing is hidden yet. It
@@ -310,8 +336,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         Updater.shared.checkIfDue()
         if withSettings || controller.wantsSettingsOnOpen { controller.showsSettings = true }
         guard !popover.isShown, let button = statusItem.button else { return }
-        present(fromKeyboard: fromKeyboard, under: button)
-        takeKeyboard()
+        present(fromKeyboard: fromKeyboard, under: button, activate: true)
     }
 
     /// Brings the panel back to say why a click on an icon failed. It leaves the keyboard
@@ -321,10 +346,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     private func showReason() {
         DispatchQueue.main.async { [weak self] in
             guard let self, !popover.isShown, let button = statusItem.button else { return }
-            // A click into the panel makes CapyBar active; its close then hands the
-            // keyboard back to this app.
-            rememberFrontApp()
-            present(fromKeyboard: false, under: button)
+            present(fromKeyboard: false, under: button, activate: false)
         }
     }
 
@@ -398,26 +420,42 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         statusItem.menu = nil
     }
 
+    // Tracking blocks until dismissal. Let other main-queue work run meanwhile.
+    private func nextTurn(_ action: @escaping @MainActor () -> Void) {
+        RunLoop.main.perform { MainActor.assumeIsolated { action() } }
+    }
+
     private func showMenuCopy(
         _ entries: [MenuCopyEntry], request: UUID, choose: @escaping @MainActor (Int) -> Void
     ) {
-        // Tracking blocks until dismissal. Let other main-queue work run meanwhile.
-        RunLoop.main.perform {
-            MainActor.assumeIsolated {
-                guard let session = self.controller.menuCopySession, session.request == request else { return }
-                defer { self.controller.menuCopyClosed(request) }
-                self.popUp(self.menuCopy(entries, choose: choose), at: session.itemID)
+        nextTurn { [self] in
+            guard let session = controller.menuCopySession, session.request == request else { return }
+            let menu = menuCopy(entries, choose: choose)
+            let interrupted = popUp(menu, at: session.itemID)
+            guard interrupted, session.fromPanel else { return controller.menuCopyClosed(request) }
+
+            // Give AppKit a turn to finish the switch, then try the same menu once.
+            nextTurn { [self] in
+                guard controller.menuCopySession?.request == request else { return }
+                defer { controller.menuCopyClosed(request) }
+                guard
+                    MenuCopy.canRetry(
+                        panelShown: popover.isShown, isFrontmost: isFrontmost, buttons: NSEvent.pressedMouseButtons)
+                else { return }
+                logger.info("Showing the menu again after activation interrupted tracking")
+                _ = popUp(menu, at: session.itemID)
             }
         }
     }
 
-    private func popUp(_ menu: NSMenu, at itemID: String) {
+    /// True if a switch to CapyBar may have cut menu tracking short.
+    private func popUp(_ menu: NSMenu, at itemID: String) -> Bool {
         guard popover.isShown, let view = popover.contentViewController?.view else {
-            guard let button = statusItem.button else { return }
+            guard let button = statusItem.button else { return false }
             statusItem.menu = menu
             button.performClick(nil)
             statusItem.menu = nil
-            return
+            return false
         }
         // Clicks in the copy, or the one that dismisses it, belong to the copy, not the panel.
         outsideClicks?.stop()
@@ -425,9 +463,15 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         // No known cell (filtered out or moved during the read): drop in near the panel's top.
         let at = cellFrames[itemID].map { CGPoint(x: $0.minX, y: $0.maxY) } ?? CGPoint(x: view.bounds.midX, y: 40)
         let y = view.isFlipped ? at.y : view.bounds.height - at.y
-        menu.popUp(positioning: nil, at: NSPoint(x: at.x, y: y), in: view)
-        // Dismissed without a choice: the panel stays and listens again.
-        if popover.isShown { outsideClicks?.start() }
+        let wasFrontmost = isFrontmost
+        let start = ProcessInfo.processInfo.systemUptime
+        let selected = menu.popUp(positioning: nil, at: NSPoint(x: at.x, y: y), in: view)
+        let elapsed = ProcessInfo.processInfo.systemUptime - start
+        guard popover.isShown else { return false }
+        outsideClicks?.start()
+        return MenuCopy.mayHaveLostTracking(
+            wasFrontmost: wasFrontmost, selected: selected, elapsed: elapsed,
+            event: NSApp.currentEvent.flatMap { $0.timestamp >= start ? $0.type : nil })
     }
 
     private func menuCopy(_ entries: [MenuCopyEntry], choose: @escaping @MainActor (Int) -> Void) -> NSMenu {
