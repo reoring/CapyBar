@@ -305,12 +305,16 @@ public final class ItemPresser: Sendable {
     /// Finds the same item again. An item scanned with a label must still carry that
     /// label: if it is gone, a different item that moved into its position is never
     /// pressed instead. The position breaks ties between equal labels.
-    static func resolve(_ item: MenuBarItem) -> AXUIElement? {
-        let kids = MenuBarScanner.children(pid: item.pid)
+    static func resolve(_ item: MenuBarItem, before deadline: ContinuousClock.Instant? = nil) -> AXUIElement? {
+        let kids = MenuBarScanner.children(pid: item.pid, before: deadline)
         let atIndex = kids.indices.contains(item.index) ? kids[item.index] : nil
         guard let label = item.label else { return atIndex }
-        if let atIndex, MenuBarScanner.label(of: atIndex) == label { return atIndex }
-        return kids.first { MenuBarScanner.label(of: $0) == label }
+        if let atIndex, MenuBarScanner.label(of: atIndex, before: deadline) == label { return atIndex }
+        for (index, child) in kids.enumerated() where index != item.index {
+            if let deadline, ContinuousClock.now >= deadline { break }
+            if MenuBarScanner.label(of: child, before: deadline) == label { return child }
+        }
+        return nil
     }
 
     /// The frame is item-sized and its top edge touches the top of some display.

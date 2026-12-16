@@ -94,28 +94,31 @@ func menuCopyTests() {
     }
 
     do {
-        var tree = Tree()
-        tree.items["menu"] = ["a", "b"]
-        tree.info = ["a": item("A"), "b": item("B")]
-        var reads = 0
-        check(
-            tree.build(isExpired: {
-                reads += 1
-                return reads > 1
-            }) == nil,
-            "a read past its budget gives nothing, not part of a menu")
-        var calls = 0
-        check(
-            tree.build(isExpired: {
-                calls += 1
-                return calls > 3  // fine at item "a", expired right after reading its submenu
-            }) == nil, "a deadline passing while reading an item's submenu gives nothing")
+        let tree = Tree()
         check(tree.build("empty")?.entries.isEmpty == true, "an empty menu builds to no entries")
+        check(tree.build(isExpired: { true }) == nil, "finding the menu can use up the read budget")
+
+        var expired = false
+        let partial = MenuCopy.build(
+            menu: "menu", items: { _ in ["a", "b"] }, info: { item($0) },
+            submenu: { entry in
+                expired = entry == "b"
+                return nil
+            }, isExpired: { expired })
+        check(partial == nil, "a timeout in the last submenu discards the whole menu")
+
+        expired = false
+        let empty = MenuCopy.build(
+            menu: "menu",
+            items: { _ in
+                expired = true
+                return []
+            }, info: { item($0) }, submenu: { _ in nil }, isExpired: { expired })
+        check(empty == nil, "an expired read with no children is a timeout, not an empty menu")
     }
 
     section("MenuCopy.isOffered")
-    check(MenuCopy.isOffered(isPaused: false, isHidden: true, isRevealed: false), "a hidden icon gets the copy")
-    check(!MenuCopy.isOffered(isPaused: false, isHidden: false, isRevealed: false), "a visible icon opens its own menu")
-    check(!MenuCopy.isOffered(isPaused: true, isHidden: true, isRevealed: false), "not while every icon shows")
-    check(!MenuCopy.isOffered(isPaused: false, isHidden: true, isRevealed: true), "not while the icon is revealed")
+    check(MenuCopy.isOffered(isPaused: false, isHidden: true), "a hidden icon gets the copy")
+    check(!MenuCopy.isOffered(isPaused: false, isHidden: false), "a visible icon opens its own menu")
+    check(!MenuCopy.isOffered(isPaused: true, isHidden: true), "not while every icon shows")
 }

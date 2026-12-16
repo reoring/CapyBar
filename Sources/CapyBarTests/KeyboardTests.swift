@@ -16,9 +16,6 @@ func keyboardTests() {
         "Raycast", "Dropbox", "iStat Menus", "1Password", "Slack", "Stats", "Shottr", "LuLu", "Codex",
     ]
     func navigator(columns: Int = 4) -> PanelNavigator { PanelNavigator(titles: titles, columns: columns) }
-    func type(_ text: String, into nav: inout PanelNavigator) {
-        for character in text { _ = nav.handle(.text(String(character))) }
-    }
     func title(_ nav: PanelNavigator) -> String? { nav.selectedIndex.map { titles[$0] } }
     /// Tab from wherever the focus is until it reaches the settings rows.
     func tabIntoSettings(_ nav: inout PanelNavigator) {
@@ -79,7 +76,7 @@ func keyboardTests() {
     section("Keyboard: typing filters")
     do {
         var nav = navigator()
-        type("st", into: &nav)
+        nav.edit("st")
         check(nav.query == "st" && nav.isSearching, "typed text becomes the query")
         // "Stats" starts with it; the two that only contain it keep their panel order.
         check(
@@ -90,13 +87,14 @@ func keyboardTests() {
         check(title(nav) == "Raycast", "arrows move among the matches")
         check(nav.handle(.returnKey) == .open(0), "Return opens the selected match")
 
-        type("x", into: &nav)
+        nav.edit("stx")
         check(nav.results.isEmpty && nav.selection == nil, "no match: nothing selected")
         check(nav.handle(.returnKey) == .handled, "Return with no match does nothing")
-        check(nav.handle(.deleteBackward) == .handled && nav.query == "st", "Delete removes the last letter")
+        check(nav.sendsToField(.key(.deleteBackward)), "Delete edits the nonempty field")
+        nav.edit("st")
         check(title(nav) == "Stats", "matches are back, best one selected")
-        _ = nav.handle(.deleteBackward)
-        _ = nav.handle(.deleteBackward)
+        nav.edit("")
+        check(!nav.sendsToField(.key(.deleteBackward)), "the panel handles Delete in an empty field")
         check(
             nav.query.isEmpty && nav.results.count == titles.count, "deleting everything shows every icon again"
         )
@@ -108,35 +106,37 @@ func keyboardTests() {
     section("Keyboard: text that is not a search")
     do {
         var nav = navigator()
-        check(nav.handle(.text(" ")) == .handled && nav.query.isEmpty, "a leading space is ignored")
-        check(nav.handle(.text("\u{7F}")) == .ignored, "control characters are not typed")
-        check(nav.handle(.text("\r")) == .ignored, "a newline is not typed")
-        type("ray cast", into: &nav)
+        check(!nav.sendsToField(.key(.space)) && nav.handle(.space) == .handled, "ignore a leading space")
+        nav.edit("\u{7F}\r")
+        check(nav.query.isEmpty, "control characters are dropped")
+        nav.edit("raycast")
+        check(nav.sendsToField(.key(.space)), "Space edits the query at the caret")
+        nav.edit("ray cast")
         check(nav.query == "ray cast", "spaces inside the query are kept")
-        var long = navigator()
-        type(String(repeating: "a", count: 100), into: &long)
-        check(long.query.count == PanelNavigator.maxQueryLength, "the query has a length limit")
+        nav.setZones([.icons, .settings])
+        _ = nav.handle(.backTab)
+        check(!nav.sendsToField(.key(.space)), "Space still presses the focused row during a search")
     }
 
     section("Keyboard: editing the search field directly")
     do {
         var nav = navigator()
-        nav.setQuery("drop")
+        nav.edit("drop")
         check(
             nav.query == "drop" && title(nav) == "Dropbox", "a pasted query filters and selects the best match")
-        nav.setQuery("dr\nop")
+        nav.edit("dr\nop")
         check(nav.query == "drop", "line breaks in pasted text are dropped")
-        nav.setQuery("   ")
+        nav.edit("   ")
         check(nav.query.isEmpty && nav.results.count == titles.count, "a blank field is no search")
-        nav.setQuery(String(repeating: "b", count: 200))
+        nav.edit(String(repeating: "b", count: 200))
         check(nav.query.count == PanelNavigator.maxQueryLength, "a long paste is cut to the limit")
-        nav.setQuery("👩‍💻")
+        nav.edit("👩‍💻")
         check(nav.query == "👩‍💻", "a joined emoji keeps its joiner")
-        nav.setQuery("می‌خواهم")
+        nav.edit("می‌خواهم")
         check(nav.query == "می‌خواهم", "a Persian word keeps its zero-width non-joiner")
-        nav.setQuery("a\u{200E}b\u{202E}c")
+        nav.edit("a\u{200E}b\u{202E}c")
         check(nav.query == "abc", "direction marks on their own are dropped")
-        _ = nav.handle(.text("\u{200F}"))
+        nav.edit("abc\u{200F}")
         check(nav.query == "abc", "a typed direction mark adds nothing")
     }
 
@@ -168,14 +168,14 @@ func keyboardTests() {
         rewritten.setZones([.icons, .settings])
         _ = rewritten.handle(.tab)
         _ = rewritten.handle(.tab)
-        rewritten.edit("é", isComposing: false)
+        rewritten.edit("é")
         check(rewritten.focus == .icons && rewritten.isSearchFieldOpen, "text from the field is a search too")
     }
 
     section("Keyboard: Escape")
     do {
         var nav = navigator()
-        type("drop", into: &nav)
+        nav.edit("drop")
         check(nav.handle(.escape) == .handled, "Escape while searching is handled")
         check(nav.query.isEmpty && nav.results.count == titles.count, "it clears the search")
         check(nav.isSearchFieldOpen, "and the field stays, so the panel doesn't jump")
@@ -198,7 +198,7 @@ func keyboardTests() {
         check(nav.selection == nil, "no icons: no selection")
 
         var searching = navigator()
-        type("s", into: &searching)
+        searching.edit("s")
         searching.update(titles: ["Slack", "Raycast"])
         check(
             searching.query == "s"
@@ -217,15 +217,15 @@ func keyboardTests() {
         check(nav.handle(.escape) == .close, "Escape in the empty field closes the panel, as in Spotlight")
 
         var typed = navigator()
-        _ = typed.handle(.text("d"))
+        typed.edit("d")
         check(typed.isSearchFieldOpen, "typing on the icons opens the field")
-        typed.edit("drop", isComposing: false)
+        typed.edit("drop")
         check(typed.query == "drop" && title(typed) == "Dropbox", "the field's text filters")
         typed.clearSearch()
         check(typed.isSearchFieldOpen && typed.query.isEmpty, "the clear button empties the field and keeps it")
         check(title(typed) == "Dropbox", "the icon found stays selected")
         var pasted = navigator()
-        pasted.edit("sla", isComposing: false)
+        pasted.edit("sla")
         check(pasted.isSearchFieldOpen && title(pasted) == "Slack", "pasting with the field hidden opens it")
         pasted.reset()
         check(!pasted.isSearchFieldOpen, "closing the panel hides the field")
@@ -240,12 +240,12 @@ func keyboardTests() {
         check(
             route(3, "а", [.command]) == .openSearch, "⌘F also with a Russian layout (same key, other letter)")
         check(route(3, "F", [.command, .shift]) == .passThrough, "⇧⌘F is not ours")
-        check(route(9, "v", [.command]) == .editing, "⌘V pastes into the search field")
+        check(route(9, "v", [.command]) == .textInput, "⌘V pastes into the search field")
         check(
-            route(8, "c", [.command]) == .editing && route(7, "x", [.command]) == .editing
-                && route(0, "a", [.command]) == .editing && route(6, "z", [.command]) == .editing,
+            route(8, "c", [.command]) == .textInput && route(7, "x", [.command]) == .textInput
+                && route(0, "a", [.command]) == .textInput && route(6, "z", [.command]) == .textInput,
             "⌘C ⌘X ⌘A ⌘Z edit the search field")
-        check(route(6, "Z", [.command, .shift]) == .editing, "⇧⌘Z redoes")
+        check(route(6, "Z", [.command, .shift]) == .textInput, "⇧⌘Z redoes")
         check(route(9, "V", [.command, .shift]) == .passThrough, "⇧⌘V is not ours")
         check(route(12, "q", [.command]) == .passThrough, "⌘Q and other menu shortcuts go on")
         check(route(43, ",", [.command]) == .passThrough, "⌘, goes on")
@@ -255,15 +255,16 @@ func keyboardTests() {
         check(route(36) == .key(.returnKey) && route(76) == .key(.returnKey), "Return and keypad Enter open")
         check(route(53) == .key(.escape), "Escape")
         check(route(51) == .key(.deleteBackward), "Delete")
-        check(route(0, "a") == .key(.text("a")), "a letter types")
-        check(route(0, "A", [.shift]) == .key(.text("A")), "Shift+letter types")
-        check(route(0, "ф") == .key(.text("ф")), "letters of any layout type")
+        check(route(0, "a") == .textInput, "a letter types")
+        check(route(0, "A", [.shift]) == .textInput, "Shift+letter types")
+        check(route(0, "ф") == .textInput, "letters of any layout type")
         check(route(0, "ą", [.option]) == .textInput, "⌥ letters type in the search field (Polish ą)")
         check(route(0, "Ą", [.option, .shift]) == .textInput, "so do ⇧⌥ letters")
-        check(route(0, "a").mayType && route(0, "ą", [.option]).mayType, "letters go to the search field")
-        check(!route(49, " ").mayType, "Space does not: it presses the row Tab chose")
-        check(!route(36).mayType && !route(123).mayType, "nor Return and the arrows")
-        check(route(51).mayType, "Delete goes to the search field, which edits as any text field")
+        check(route(49, " ") == .key(.space), "Space can press a focused row")
+        let nav = navigator()
+        check(nav.sendsToField(route(0, "ф")), "the first letter reaches the folded field")
+        check(nav.sendsToField(route(9, "v", [.command])), "paste reaches the folded field")
+        check(!nav.sendsToField(route(36)) && !nav.sendsToField(route(123)), "Return and arrows stay with the panel")
         check(route(0, "a", [.control]) == .passThrough, "⌃ combinations are left alone")
         check(route(48, "\t") == .key(.tab), "Tab moves to the next zone, never types")
         check(route(48, "\u{19}", [.shift]) == .key(.backTab), "⇧Tab moves back")
@@ -293,7 +294,7 @@ func keyboardTests() {
         _ = nav.handle(.tab)
         check(nav.focus == .vpn && !nav.isOnIcons, "Tab: the VPN row")
         check(nav.handle(.returnKey) == .activate(.vpn), "Return presses the VPN row")
-        check(nav.handle(.text(" ")) == .activate(.vpn), "so does Space")
+        check(nav.handle(.space) == .activate(.vpn), "so does Space")
         check(nav.handle(.down) == .handled && nav.focus == .update, "↓ from the VPN row: the update row")
         check(nav.handle(.up) == .handled && nav.focus == .vpn, "↑ back")
         _ = nav.handle(.tab)
@@ -328,7 +329,7 @@ func keyboardTests() {
         nav.setZones([.icons, .settings, .vpn])
         _ = nav.handle(.tab)
         _ = nav.handle(.tab)
-        type("sl", into: &nav)
+        nav.edit("sl")
         check(nav.focus == .icons && nav.query == "sl" && title(nav) == "Slack", "typing searches the icons")
         check(nav.handle(.returnKey) == .open(4), "and Return opens the match")
         _ = nav.handle(.tab)
@@ -370,7 +371,7 @@ func keyboardTests() {
         _ = nav.handle(.down)
         check(nav.row == 2 && nav.rowID == "c", "↓ stops at the last row")
         check(nav.handle(.left) == .handled && nav.row == 2, "← in a list does nothing")
-        check(nav.handle(.text(" ")) == .activate(.settingsRows), "Space presses the row")
+        check(nav.handle(.space) == .activate(.settingsRows), "Space presses the row")
         check(nav.handle(.moveItemUp) == .moveRow(2, by: -1), "⌥↑ asks to move the row up")
         check(nav.handle(.moveItemDown) == .moveRow(2, by: 1), "⌥↓ asks to move it down")
         _ = nav.handle(.backTab)
@@ -455,17 +456,17 @@ func keyboardTests() {
 
         var search = navigator()
         search.setZones([.icons, .settings, .vpn])
-        type("zzz", into: &search)
+        search.edit("zzz")
         check(search.results.isEmpty && search.handle(.down) == .handled, "set up: nothing matches")
         check(search.focus == .vpn, "nothing matches: ↓ still goes on")
         check(search.handle(.up) == .handled && search.focus == .settings, "↑ back: the gear, not empty icons")
         var searchNoRows = navigator()
         searchNoRows.setZones([.icons, .settings])
-        type("zzz", into: &searchNoRows)
+        searchNoRows.edit("zzz")
         check(searchNoRows.handle(.right) == .handled && searchNoRows.focus == .settings, "nothing matches: → the gear")
         _ = searchNoRows.handle(.left)
         check(searchNoRows.focus == .settings, "← on the gear with nothing to go to stays")
-        type("a", into: &searchNoRows)
+        searchNoRows.edit("zzza")
         check(searchNoRows.query == "zzza" && searchNoRows.isOnIcons, "typing on the gear still searches")
     }
 
@@ -667,7 +668,7 @@ func keyboardTests() {
         nav.setZones([.chooseApps, .settings, .moveToApplications])
         check(nav.focus == nil, "Hide Again went: the focus goes too")
         _ = nav.handle(.tab)
-        check(nav.handle(.text(" ")) == .activate(.chooseApps), "Space presses Choose Apps…")
+        check(nav.handle(.space) == .activate(.chooseApps), "Space presses Choose Apps…")
         _ = nav.handle(.backTab)
         check(
             nav.focus == .moveToApplications && nav.handle(.returnKey) == .activate(.moveToApplications),
@@ -679,8 +680,8 @@ func keyboardTests() {
         var nav = navigator()
         nav.setZones([.icons, .settings, .settingsRows], rows: ["a", "b"])
         _ = nav.handle(.backTab)
-        check(nav.handle(.text(" ")) == .activate(.settingsRows), "Space presses the row")
-        check(nav.handle(.text(" "), isRepeat: true) == .handled, "held Space does not press again")
+        check(nav.handle(.space) == .activate(.settingsRows), "Space presses the row")
+        check(nav.handle(.space, isRepeat: true) == .handled, "held Space does not press again")
         check(nav.handle(.returnKey, isRepeat: true) == .handled, "nor held Return")
         _ = nav.handle(.down, isRepeat: true)
         check(nav.row == 1, "held arrows still move")
@@ -688,9 +689,6 @@ func keyboardTests() {
         _ = nav.handle(.tab)
         check(nav.handle(.returnKey, isRepeat: true) == .handled, "held Return does not open an icon")
         check(nav.handle(.returnKey) == .open(0), "a fresh Return does")
-        type("sl", into: &nav)
-        _ = nav.handle(.text("a"), isRepeat: true)
-        check(nav.query == "sla", "held letters still type")
     }
 
     section("Keyboard: the row stays on the same app")
@@ -708,7 +706,7 @@ func keyboardTests() {
         check(nav.rowID == "zoom" && nav.row == 1, "after the move the choice is still Zoom")
         nav.setZones(zones, rows: ["dropbox", "slack"])
         check(nav.rowID == nil, "Zoom left: no row chosen, rather than another app")
-        check(nav.handle(.text(" ")) == .activate(.settingsRows), "Space then presses nothing (no row ID)")
+        check(nav.handle(.space) == .activate(.settingsRows), "Space then presses nothing (no row ID)")
         _ = nav.handle(.down)
         check(nav.rowID == "slack", "the next arrow picks up where Zoom was")
     }
@@ -727,12 +725,12 @@ func keyboardTests() {
         nav.setZones([.icons, .settings, .update])
         _ = nav.handle(.backTab)
         nav.setZones([.icons, .settings])
-        check(nav.handle(.text(" ")) == .handled && nav.query.isEmpty, "Space is swallowed too, not typed")
+        check(nav.handle(.space) == .handled && nav.query.isEmpty, "Space is swallowed too, not typed")
         nav.setZones([.icons, .settings, .update])
         _ = nav.handle(.backTab)
         nav.setZones([.icons, .settings])
-        type("sl", into: &nav)
-        check(nav.query == "sl", "typing goes on as usual")
+        nav.edit("sl")
+        check(nav.query == "sl" && nav.handle(.returnKey) == .open(4), "Return opens the new match after typing")
 
         var icons = navigator()
         icons.setZones([.icons, .settings])

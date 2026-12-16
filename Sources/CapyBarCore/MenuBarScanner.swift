@@ -179,10 +179,10 @@ public enum MenuBarScanner {
         }
     }
 
-    static func children(pid: pid_t) -> [AXUIElement] {
-        guard let bar = elementAttribute(application(pid), extrasMenuBar) else { return [] }
+    static func children(pid: pid_t, before deadline: ContinuousClock.Instant? = nil) -> [AXUIElement] {
+        guard let bar = elementAttribute(application(pid), extrasMenuBar, before: deadline) else { return [] }
         AXUIElementSetMessagingTimeout(bar, messagingTimeout)
-        let kids = elementsAttribute(bar, kAXChildrenAttribute)
+        let kids = elementsAttribute(bar, kAXChildrenAttribute, before: deadline)
         for kid in kids { AXUIElementSetMessagingTimeout(kid, messagingTimeout) }
         return kids
     }
@@ -194,9 +194,9 @@ public enum MenuBarScanner {
         return app
     }
 
-    static func label(of element: AXUIElement) -> String? {
+    static func label(of element: AXUIElement, before deadline: ContinuousClock.Instant? = nil) -> String? {
         for name in [kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute, kAXIdentifierAttribute] {
-            if let text = stringAttribute(element, name), !text.isEmpty { return text }
+            if let text = stringAttribute(element, name, before: deadline), !text.isEmpty { return text }
         }
         return nil
     }
@@ -215,14 +215,26 @@ public enum MenuBarScanner {
 
     // MARK: - Typed attribute reads (CF type IDs checked: another app controls the values)
 
-    static func rawAttribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+    static func rawAttribute(
+        _ element: AXUIElement, _ name: String, before deadline: ContinuousClock.Instant? = nil
+    ) -> CFTypeRef? {
+        // A menu read shares one deadline across all of its IPC calls.
+        if let deadline {
+            let remaining = ContinuousClock.now.duration(to: deadline)
+            guard remaining > .zero else { return nil }
+            let timeout = min(messagingTimeout, Float(remaining / .seconds(1)))
+            AXUIElementSetMessagingTimeout(element, timeout)
+        }
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
         return value
     }
 
-    static func elementAttribute(_ element: AXUIElement, _ name: String) -> AXUIElement? {
-        guard let value = rawAttribute(element, name), CFGetTypeID(value) == AXUIElementGetTypeID() else {
+    static func elementAttribute(
+        _ element: AXUIElement, _ name: String, before deadline: ContinuousClock.Instant? = nil
+    ) -> AXUIElement? {
+        guard let value = rawAttribute(element, name, before: deadline), CFGetTypeID(value) == AXUIElementGetTypeID()
+        else {
             return nil
         }
         return unsafeDowncast(value, to: AXUIElement.self)
@@ -233,12 +245,16 @@ public enum MenuBarScanner {
         return unsafeDowncast(value, to: AXValue.self)
     }
 
-    static func stringAttribute(_ element: AXUIElement, _ name: String) -> String? {
-        rawAttribute(element, name) as? String
+    static func stringAttribute(
+        _ element: AXUIElement, _ name: String, before deadline: ContinuousClock.Instant? = nil
+    ) -> String? {
+        rawAttribute(element, name, before: deadline) as? String
     }
 
-    static func elementsAttribute(_ element: AXUIElement, _ name: String) -> [AXUIElement] {
-        guard let value = rawAttribute(element, name), CFGetTypeID(value) == CFArrayGetTypeID(),
+    static func elementsAttribute(
+        _ element: AXUIElement, _ name: String, before deadline: ContinuousClock.Instant? = nil
+    ) -> [AXUIElement] {
+        guard let value = rawAttribute(element, name, before: deadline), CFGetTypeID(value) == CFArrayGetTypeID(),
             let array = value as? [CFTypeRef]
         else { return [] }
         return array.compactMap { item in

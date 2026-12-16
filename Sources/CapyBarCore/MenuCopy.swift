@@ -2,7 +2,7 @@ import AppKit
 import ApplicationServices
 
 /// One entry of CapyBar's copy of another app's status item menu.
-public struct MenuCopyEntry: Sendable, Equatable {
+public struct MenuCopyEntry: Sendable {
     public let title: String
     public let isEnabled: Bool
     public let isChecked: Bool
@@ -10,20 +10,8 @@ public struct MenuCopyEntry: Sendable, Equatable {
     public let children: [MenuCopyEntry]
     /// Which original element `MenuCopy.press` acts on.
     public let handle: Int
-
-    package init(
-        title: String, isEnabled: Bool, isChecked: Bool, isSeparator: Bool, children: [MenuCopyEntry], handle: Int
-    ) {
-        self.title = title
-        self.isEnabled = isEnabled
-        self.isChecked = isChecked
-        self.isSeparator = isSeparator
-        self.children = children
-        self.handle = handle
-    }
 }
 
-/// What one menu item says about itself.
 package struct MenuItemInfo {
     package let title: String
     package let isEnabled: Bool
@@ -36,14 +24,8 @@ package struct MenuItemInfo {
     }
 }
 
-/// A hidden app's status item menu, read through Accessibility without opening it, so
-/// CapyBar can show it under the capybara and the icon never comes back into the menu bar.
-/// Choosing an entry presses the app's own menu item.
-///
-/// Read only for the item the user clicked, at click time; the titles live only as long as
-/// the copy and are never logged or stored. Apps that build their menu only when it opens,
-/// or show a popover instead of a menu, have nothing to read: the caller falls back to
-/// revealing the icon.
+/// A snapshot of the clicked icon's closed menu. Titles live only for this interaction
+/// and must never be logged or stored.
 ///
 /// `@unchecked Sendable`: immutable after `read`, and Accessibility calls on an element are
 /// safe from any thread; the copy is read and pressed off the main thread and shown on it.
@@ -56,18 +38,12 @@ public struct MenuCopy: @unchecked Sendable {
 
     /// Levels of submenus kept, the top level included.
     static let maxDepth = 4
-    /// Entries kept over all levels.
     static let maxEntries = 300
-    /// The longest a whole read may take before the caller falls back to revealing.
     static let readBudget: Duration = .seconds(1)
-    /// Pressing a menu item runs its action inside the app, which may open a dialog and
-    /// not answer until it closes.
     static let pressTimeout: Float = 1
 
-    /// A left click tries the copy, and the panel stays open for it, only while CapyBar hides
-    /// the icon: not while every icon shows, and not while this one is revealed.
-    public static func isOffered(isPaused: Bool, isHidden: Bool, isRevealed: Bool) -> Bool {
-        !isPaused && isHidden && !isRevealed
+    public static func isOffered(isPaused: Bool, isHidden: Bool) -> Bool {
+        !isPaused && isHidden
     }
 
     public enum Miss: String, Error, Sendable {
@@ -77,31 +53,42 @@ public struct MenuCopy: @unchecked Sendable {
         case timedOut = "timed-out"
     }
 
-    /// Reads the menu attached to `item`'s element (an `AXMenu` child), if the app keeps one
-    /// there while it is closed. Nothing is pressed or opened to read it. Blocks on IPC to
-    /// the app, so never call it on the main thread.
+    /// Reads a closed menu over Accessibility IPC. Run off the main thread.
     public static func read(_ item: MenuBarItem) -> Result<MenuCopy, Miss> {
-        guard ItemPresser.isSameApp(item), let element = ItemPresser.resolve(item) else {
-            return .failure(.notFound)
-        }
-        guard let menu = submenu(of: element) else { return .failure(.noMenu) }
         let deadline = ContinuousClock.now + readBudget
-        guard
-            let built = build(
-                menu: menu,
-                items: { MenuBarScanner.elementsAttribute($0, kAXChildrenAttribute).map(bounded) },
-                info: info(of:),
-                submenu: { submenu(of: $0, before: deadline) },
-                isExpired: { ContinuousClock.now >= deadline })
+        func expired() -> Bool { ContinuousClock.now >= deadline }
+        func children(_ element: AXUIElement) -> [AXUIElement] {
+            MenuBarScanner.elementsAttribute(element, kAXChildrenAttribute, before: deadline)
+        }
+        func submenu(_ element: AXUIElement) -> AXUIElement? {
+            for child in children(element) {
+                if expired() { break }
+                if MenuBarScanner.stringAttribute(child, kAXRoleAttribute, before: deadline) == kAXMenuRole {
+                    return child
+                }
+            }
+            return nil
+        }
+        func info(_ element: AXUIElement) -> MenuItemInfo {
+            let mark = MenuBarScanner.stringAttribute(element, kAXMenuItemMarkCharAttribute, before: deadline)
+            return MenuItemInfo(
+                title: MenuBarScanner.stringAttribute(element, kAXTitleAttribute, before: deadline) ?? "",
+                isEnabled: MenuBarScanner.rawAttribute(element, kAXEnabledAttribute, before: deadline) as? Bool
+                    ?? false,
+                isChecked: !(mark ?? "").isEmpty)
+        }
+
+        guard ItemPresser.isSameApp(item), let element = ItemPresser.resolve(item, before: deadline) else {
+            return .failure(expired() ? .timedOut : .notFound)
+        }
+        guard let menu = submenu(element) else { return .failure(expired() ? .timedOut : .noMenu) }
+        guard let built = build(menu: menu, items: children, info: info, submenu: submenu, isExpired: expired)
         else { return .failure(.timedOut) }
         guard built.entries.contains(where: { !$0.isSeparator }) else { return .failure(.empty) }
         return .success(MenuCopy(entries: built.entries, truncated: built.truncated, elements: built.elements))
     }
 
-    /// Performs the entry's original menu item in its app and returns what Accessibility
-    /// said. `.success` and `.cannotComplete` (a timeout: the app is busy doing it, maybe
-    /// behind a dialog) both count as done, as pressing the real menu then could do it
-    /// twice; any other error lets the user open the real menu instead.
+    /// A timeout may mean the action opened a dialog. Retrying could perform it twice.
     public func press(_ handle: Int) -> AXError {
         guard elements.indices.contains(handle) else { return .illegalArgument }
         let element = elements[handle]
@@ -109,11 +96,8 @@ public struct MenuCopy: @unchecked Sendable {
         return AXUIElementPerformAction(element, kAXPressAction as CFString)
     }
 
-    /// Turns a menu into entries, walking at most `maxDepth` levels and keeping at most
-    /// `maxEntries`. A title-less, disabled item without a submenu is a separator; any
-    /// other title-less item (an image, an unnamed submenu) is skipped. Nil when
-    /// `isExpired` turns true: a partial menu would hide entries. Generic so tests can walk
-    /// a fake tree.
+    /// Skip untitled items except separators. Discard the whole tree on timeout
+    /// so the caller can open the original menu instead.
     package static func build<Element>(
         menu: Element,
         items: (Element) -> [Element],
@@ -124,6 +108,7 @@ public struct MenuCopy: @unchecked Sendable {
         var elements: [Element] = []
         var truncated = false
         func entries(of menu: Element, depth: Int) -> [MenuCopyEntry]? {
+            if isExpired() { return nil }
             var result: [MenuCopyEntry] = []
             for element in items(menu) {
                 if isExpired() { return nil }
@@ -155,33 +140,9 @@ public struct MenuCopy: @unchecked Sendable {
                         isEnabled: item.isEnabled && (sub == nil || !children.isEmpty),
                         isChecked: item.isChecked, isSeparator: isSeparator, children: children, handle: handle))
             }
-            return result
+            return isExpired() ? nil : result
         }
         guard let top = entries(of: menu, depth: 0) else { return nil }
         return (top, elements, truncated)
-    }
-
-    // MARK: - Accessibility reads (short timeouts: the app may be hung)
-
-    private static func bounded(_ element: AXUIElement) -> AXUIElement {
-        AXUIElementSetMessagingTimeout(element, MenuBarScanner.messagingTimeout)
-        return element
-    }
-
-    /// The `AXMenu` child of a status item or menu item.
-    /// Stops looking at `deadline`, so a slow app can't stall it child by child.
-    static func submenu(of element: AXUIElement, before deadline: ContinuousClock.Instant? = nil) -> AXUIElement? {
-        for child in MenuBarScanner.elementsAttribute(element, kAXChildrenAttribute).map(bounded) {
-            if let deadline, ContinuousClock.now >= deadline { return nil }
-            if MenuBarScanner.stringAttribute(child, kAXRoleAttribute) == kAXMenuRole { return child }
-        }
-        return nil
-    }
-
-    static func info(of element: AXUIElement) -> MenuItemInfo {
-        MenuItemInfo(
-            title: MenuBarScanner.stringAttribute(element, kAXTitleAttribute) ?? "",
-            isEnabled: MenuBarScanner.rawAttribute(element, kAXEnabledAttribute) as? Bool ?? false,
-            isChecked: !(MenuBarScanner.stringAttribute(element, kAXMenuItemMarkCharAttribute) ?? "").isEmpty)
     }
 }

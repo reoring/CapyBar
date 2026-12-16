@@ -21,10 +21,10 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     private var previousApp: NSRunningApplication?
     /// Watches key-downs while the panel is open (see `panelKey`).
     private var keyMonitor: Any?
-    /// The panel's search field, which types in any language (`SearchTextField`).
     private let searchField = SearchTextField()
     /// Where each icon sits in the panel, by entry ID, so a menu copy opens at its icon.
     private var cellFrames: [String: CGRect] = [:]
+
     init(controller: CubbyController) {
         self.controller = controller
         super.init()
@@ -62,8 +62,8 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         HotkeyCenter.shared.onPress = { [weak self] in self?.hotkeyPressed() }
         controller.takeKeyboard = { [weak self] in self?.takeKeyboard() }
         controller.showPanel = { [weak self] in self?.showReason() }
-        controller.showMenuCopy = { [weak self] entries, itemID, choose in
-            self?.showMenuCopy(entries, at: itemID, choose: choose)
+        controller.showMenuCopy = { [weak self] entries, request, choose in
+            self?.showMenuCopy(entries, request: request, choose: choose)
         }
         controller.closePanel = { [weak self] in
             guard let self, popover.isShown else { return }
@@ -155,11 +155,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         let route = PanelKeyRoute(
             keyCode: event.keyCode, characters: event.characters ?? "",
             modifiers: KeyCombo.Modifiers(event.modifierFlags))
-        // Delete in an empty field is the panel's: it swallows it, so nothing beeps. ⌘V and
-        // the like reach the field through the app's Edit menu (`main.swift`).
-        if route.mayType || route == .editing, controller.acceptsTyping,
-            route != .key(.deleteBackward) || !controller.navigator.query.isEmpty
-        {
+        if controller.acceptsTyping, controller.navigator.sendsToField(route) {
             searchField.takeFocus()
             return typeInField()
         }
@@ -206,15 +202,15 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         case .handled:
             return true
         case .open(let index):
-            if controller.panelEntries.indices.contains(index), controller.acceptsOpen {
+            if controller.panelEntries.indices.contains(index) {
                 openEntry(controller.panelEntries[index], secondary: false)
             }
             return true
         case .activate(.vpn):
-            if controller.acceptsOpen { openVPN() }
+            openVPN()
             return true
         case .activate(.capture):
-            if controller.acceptsOpen { openCapture() }
+            openCapture()
             return true
         case .activate(.update):
             Updater.shared.openDownloadPage()
@@ -303,7 +299,6 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         }
         let window = popover.contentViewController?.view.window
         window?.makeKey()
-        // Typing goes to the search field.
         searchField.takeFocus()
     }
 
@@ -403,24 +398,20 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         statusItem.menu = nil
     }
 
-    /// Shows CapyBar's copy of a hidden app's menu over the open panel, under the item's icon.
-    /// From the VPN row, with the panel closed, it opens under the capybara, placed like
-    /// `showMenu`. Each item carries `choose`, so the copy and the app's
-    /// titles go with the menu.
     private func showMenuCopy(
-        _ entries: [MenuCopyEntry], at itemID: String, choose: @escaping @MainActor (Int) -> Void
+        _ entries: [MenuCopyEntry], request: UUID, choose: @escaping @MainActor (Int) -> Void
     ) {
-        // Tracking blocks, and would hold every other main-queue job while the caller is one.
+        // Tracking blocks until dismissal. Let other main-queue work run meanwhile.
         RunLoop.main.perform {
-            MainActor.assumeIsolated { self.popUp(self.menuCopy(entries, choose: choose), at: itemID) }
+            MainActor.assumeIsolated {
+                guard let session = self.controller.menuCopySession, session.request == request else { return }
+                defer { self.controller.menuCopyClosed(request) }
+                self.popUp(self.menuCopy(entries, choose: choose), at: session.itemID)
+            }
         }
     }
 
     private func popUp(_ menu: NSMenu, at itemID: String) {
-        // Popping up blocks until the copy closes; then the icon goes back to normal.
-        defer { controller.menuCopyClosed(of: itemID) }
-        // Closing the panel since the read dropped a copy asked for from it: it would only steal focus.
-        guard controller.menuCopySession?.itemID == itemID else { return }
         guard popover.isShown, let view = popover.contentViewController?.view else {
             guard let button = statusItem.button else { return }
             statusItem.menu = menu
@@ -463,7 +454,6 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         return menu
     }
 
-    /// The entry is done, so the panel closes, as it does after any other open.
     @objc private func copyChosen(_ sender: NSMenuItem) {
         let choose = sender.representedObject as? @MainActor (Int) -> Void
         closeThen { choose?(sender.tag) }

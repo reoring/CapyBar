@@ -17,7 +17,6 @@ struct PanelView: View {
     let openCapture: () -> Void
     /// Reports where an icon sits in the panel (`PanelView.space`), by entry ID.
     let cellMoved: (String, CGRect?) -> Void
-    /// The search field, which takes typing (`SearchTextField`).
     let searchField: SearchTextField
 
     var body: some View {
@@ -203,7 +202,7 @@ private struct GearButton: View {
     /// Not for scanning: every open rescans, and a spinner that comes and goes with it
     /// would flicker. An empty cubby says "Looking for icons…" instead.
     @ViewBuilder private var glyph: some View {
-        if controller.isBusy || controller.menuCopySession?.isSlow == true {
+        if controller.isBusy || controller.menuCopySession?.phase == .slow {
             ArcSpinner()
         } else {
             Image(systemName: "gearshape")
@@ -536,8 +535,6 @@ struct VersionLabel: View {
     }
 }
 
-/// Shows the query only. Keys reach the panel through the key monitor, so arrow keys
-/// keep moving through the icons.
 private struct SearchField: View {
     let controller: CubbyController
     let field: SearchTextField
@@ -588,11 +585,9 @@ private struct SearchField: View {
 
     private var query: String { controller.navigator.query }
     private var isEmpty: Bool { query.isEmpty && !controller.navigator.isComposing }
-    private var completion: String? { query.isEmpty ? nil : controller.navigator.completion }
+    private var completion: String? { controller.navigator.completion }
 }
 
-/// A thin arc turning on a faint ring, drawn like the gear it stands in for: the system's
-/// spinning spokes look foreign next to the panel's symbols. Turns only while shown.
 private struct ArcSpinner: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 

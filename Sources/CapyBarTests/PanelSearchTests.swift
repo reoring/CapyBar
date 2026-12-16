@@ -46,36 +46,30 @@ func panelSearchTests() {
     do {
         let icons = ["Dropbox", "CleanShot X", "Clipy", "Cloudflare WARP", "iStat Menus"]
         var nav = PanelNavigator(titles: icons, columns: 4)
-        func type(_ text: String) { for character in text { _ = nav.handle(.text(String(character))) } }
         check(nav.completion == nil, "no query: nothing in grey")
-        type("cl")
+        nav.edit("cl")
         check(nav.completion == "eanShot X", "typing selects the best match and shows the rest of its name")
         _ = nav.handle(.right)
         check(nav.completion == "ipy", "→ moves the selection, and the rest follows it")
         _ = nav.handle(.right)
         check(nav.completion == "oudflare WARP", "→ again")
-        type("o")
+        nav.edit("clo")
         check(nav.completion == "udflare WARP", "one more letter shortens the rest")
-        _ = nav.handle(.deleteBackward)
+        nav.edit("cl")
         check(nav.completion == "eanShot X", "Delete goes back to the best match")
         _ = nav.handle(.escape)
         check(nav.completion == nil, "Escape clears the query and the grey rest with it")
 
-        type("flare")
+        nav.edit("flare")
         check(
             nav.completion == nil && nav.selectedIndex.map { icons[$0] } == "Cloudflare WARP",
             "a match inside the name: selected, but nothing to add after the caret")
-        _ = nav.handle(.deleteBackward)
-        _ = nav.handle(.deleteBackward)
-        _ = nav.handle(.deleteBackward)
-        _ = nav.handle(.deleteBackward)
-        _ = nav.handle(.deleteBackward)
-        type("zzz")
+        nav.edit("zzz")
         check(nav.completion == nil, "no match: nothing in grey")
 
         var tabbed = PanelNavigator(titles: icons, columns: 4)
         tabbed.setZones([.icons, .settings], rows: [], tiles: 0..<0)
-        _ = tabbed.handle(.text("d"))
+        tabbed.edit("d")
         check(tabbed.completion == "ropbox", "on the icons")
         _ = tabbed.handle(.backTab)
         check(
@@ -87,8 +81,7 @@ func panelSearchTests() {
         section("PanelSearch: Tab finishes the name first")
         var tab = PanelNavigator(titles: icons, columns: 4)
         tab.setZones([.icons, .settings], rows: [], tiles: 0..<0)
-        _ = tab.handle(.text("c"))
-        _ = tab.handle(.text("l"))
+        tab.edit("cl")
         _ = tab.handle(.right)
         check(tab.completion == "ipy", "Clipy chosen with →")
         check(tab.handle(.tab) == .handled, "Tab is ours")
@@ -102,7 +95,7 @@ func panelSearchTests() {
 
         var mid = PanelNavigator(titles: icons, columns: 4)
         mid.setZones([.icons, .settings], rows: [], tiles: 0..<0)
-        for character in "warp" { _ = mid.handle(.text(String(character))) }
+        mid.edit("warp")
         _ = mid.handle(.tab)
         check(
             mid.query == "warp" && mid.focus == .settings,
@@ -110,7 +103,7 @@ func panelSearchTests() {
 
         var sameStart = PanelNavigator(titles: ["Stats", "Stats Pro"], columns: 4)
         sameStart.setZones([.icons, .settings], rows: [], tiles: 0..<0)
-        _ = sameStart.handle(.text("s"))
+        sameStart.edit("s")
         _ = sameStart.handle(.tab)
         check(
             sameStart.query == "Stats" && sameStart.results.count == 2 && sameStart.selectedIndex == 0,
@@ -122,7 +115,7 @@ func panelSearchTests() {
         let long = "Microsoft Teams — Microsoft Teams, status Available, 3 new notifications"
         var longName = PanelNavigator(titles: [long], columns: 4)
         longName.setZones([.icons, .settings], rows: [], tiles: 0..<0)
-        _ = longName.handle(.text("m"))
+        longName.edit("m")
         _ = longName.handle(.tab)
         check(
             long.count > PanelNavigator.maxQueryLength && longName.query == long && longName.completion == nil,
@@ -132,14 +125,14 @@ func panelSearchTests() {
 
         var control = PanelNavigator(titles: ["Bell\u{7}", "Line\nBreak"], columns: 4)
         control.setZones([.icons, .settings], rows: [], tiles: 0..<0)
-        _ = control.handle(.text("b"))
+        control.edit("b")
         check(control.completion == "ell", "control characters are not shown in grey")
         _ = control.handle(.tab)
         check(control.query == "Bell", "nor written into the field")
         _ = control.handle(.tab)
         check(control.focus == .settings, "and the next Tab moves on")
         _ = control.handle(.escape)
-        _ = control.handle(.text("l"))
+        control.edit("l")
         check(control.completion == "ine Break", "a line break inside the name shows as a space")
         _ = control.handle(.tab)
         check(
