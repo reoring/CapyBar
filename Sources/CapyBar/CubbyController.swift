@@ -5,8 +5,7 @@ import os
 
 private let logger = Log.logger("controller")
 
-/// Event-driven only: it reacts to app launches and quits and to user actions; nothing
-/// runs on a repeating timer.
+/// Reacts to app launches, quits and user actions. No polling while idle.
 @MainActor
 @Observable
 final class CubbyController {
@@ -80,7 +79,15 @@ final class CubbyController {
     /// Why hiding doesn't work right now. Unlike a note it stays while it holds, and
     /// goes once hiding works again or nothing needs hiding.
     private(set) var hidingProblem: String?
-    private(set) var isTrusted = MenuBarScanner.isTrusted
+    private(set) var accessSetup = AccessSetup(
+        manual: AccessibilityTrust.isAddedByHand, grant: AccessibilityTrust.grant
+    ) {
+        didSet {
+            if oldValue.isPinned != accessSetup.isPinned { addingAccessChanged(accessSetup.isPinned) }
+        }
+    }
+    var isTrusted: Bool { accessSetup.grant == .allApps }
+    var isAddingAccess: Bool { accessSetup.isPinned }
     /// On while registered, also when macOS still waits for the user's approval.
     private(set) var opensAtLogin = false
     private(set) var loginItemNeedsApproval = false
@@ -89,6 +96,8 @@ final class CubbyController {
     let isFirstRun: Bool
     /// Called once Accessibility is granted while CapyBar runs.
     @ObservationIgnored var onTrustGranted: (() -> Void)?
+    /// Tells the status item to keep the panel open while the user adds CapyBar.
+    @ObservationIgnored var onAddingAccessChange: ((Bool) -> Void)?
     /// Makes the panel take keystrokes (set by the status item, which owns the panel).
     @ObservationIgnored var takeKeyboard: (() -> Void)?
     /// Opens the panel (set by the status item), to show why a click on an icon failed.
@@ -347,6 +356,7 @@ final class CubbyController {
     func panelOpened(fromKeyboard: Bool) {
         if fromKeyboard { navigator.openSearch() }
         isPanelOpen = true
+        if isAddingAccess { watchGrantWhileAdding() }
         // Before Accessibility is granted the panel shows the request instead of notes.
         notes.panelOpened(showsNotes: isReady)
     }
@@ -357,6 +367,9 @@ final class CubbyController {
     /// The panel closed: what it showed has been seen. Safe to call more than once.
     func panelClosed() {
         isPanelOpen = false
+        // Closing the panel ends this try at adding CapyBar: no spinner left waiting, and
+        // the next open reads the grant afresh. A grant made later still takes effect.
+        if accessSetup.phase != .idle { accessSetup.stop() }
         // A copy asked for from the panel would open over nothing, or over a panel opened since.
         if menuCopySession?.fromPanel == true { menuCopySession = nil }
         navigator.reset()
@@ -442,8 +455,9 @@ final class CubbyController {
     @ObservationIgnored private var runningCheckScheduled = false
     /// When the user last clicked an icon in the panel.
     @ObservationIgnored private var lastClick = ContinuousClock.Instant.now
-    @ObservationIgnored private var askedForAccessibility = false
     @ObservationIgnored private var trustObserver: NSObjectProtocol?
+    @ObservationIgnored private var grantWatch: Task<Void, Never>?
+    @ObservationIgnored private var addingObservers: [NSObjectProtocol] = []
     @ObservationIgnored private var agentWatch = MenuBarAgentWatch(currentPID: nil)
     @ObservationIgnored private var workspaceObservers: [NSObjectProtocol] = []
     /// Sends the restriction again after MenuBarAgent restarts, the Mac wakes, the
@@ -781,42 +795,144 @@ final class CubbyController {
 
     // MARK: - Permissions
 
-    /// One window at a time: the first ask shows the system prompt (which itself offers
-    /// to open System Settings and puts CapyBar into the list there); asking again, after
-    /// the prompt was dismissed, opens System Settings directly.
     func askForAccessibility() {
-        if askedForAccessibility {
-            MenuBarScanner.openAccessibilitySettings()
-        } else {
-            askedForAccessibility = true
-            MenuBarScanner.requestTrust()
+        // Done can be followed by Set Up Again before the next notification or poll.
+        trustMayHaveChanged()
+        // Advancing pins the manual steps before System Settings can take focus.
+        switch accessSetup.advance() {
+        case .none:
+            return
+        case .prompt:
+            AccessibilityTrust.request()
+            return
+        case .registerAndOpenSettings:
+            AccessibilityTrust.request()
+        case .openSettings:
+            break
+        }
+
+        guard AccessibilityTrust.openSettings() else {
+            accessSetup.openingFailed()
+            let pane = accessSetup.manual ? "System & App Protection Override" : "Device Control and Data Access"
+            Self.announce("Couldn’t open System Settings. Go to Privacy & Security, then \(pane).")
+            return
+        }
+        if isAddingAccess {
+            Self.announce(accessSetup.showsCleanup ? "Clear the list of apps under CapyBar." : "Waiting for access")
+            watchGrantWhileAdding()
         }
     }
 
-    /// macOS posts this when the Accessibility list changes; event-driven, so no polling
-    /// while the user is in System Settings.
+    /// Listen even when the panel is closed. Some changes arrive just before AX updates.
     private func watchForTrust() {
         guard trustObserver == nil else { return }
         trustObserver = DistributedNotificationCenter.default().addObserver(
             forName: Notification.Name("com.apple.accessibility.api"), object: nil, queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.trustMayHaveChanged()
-                // AXIsProcessTrusted() can flip a moment after the notification.
-                try? await Task.sleep(for: .milliseconds(500))
-                self?.trustMayHaveChanged()
+                self?.recheckTrust()
+            }
+        }
+    }
+
+    /// Settings can quit before the next poll and AX can lag behind the event.
+    private func recheckTrust() {
+        trustMayHaveChanged()
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(500))
+            self?.trustMayHaveChanged()
+        }
+    }
+
+    /// Apps that may come to the front while the user adds CapyBar, without ending it:
+    /// System Settings and the password or Touch ID prompts it brings up.
+    nonisolated private static let addingAccessApps: Set<String> = [
+        "com.apple.systempreferences", "com.apple.SecurityAgent", "com.apple.LocalAuthentication.UIAgent",
+        "com.apple.accessibility.universalAccessAuthWarn",
+    ]
+
+    /// The panel stays pinned only while the user is plausibly still on the steps: going to
+    /// any other app, or quitting System Settings, ends it, so it can never be left open.
+    private func addingAccessChanged(_ isOn: Bool) {
+        onAddingAccessChange?(isOn)
+        for observer in addingObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
+        addingObservers = []
+        guard isOn else {
+            grantWatch?.cancel()
+            grantWatch = nil
+            return
+        }
+        let center = NSWorkspace.shared.notificationCenter
+        let own = ownID
+        addingObservers = [
+            center.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) {
+                [weak self] note in
+                let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                guard let id = app?.bundleIdentifier, id != own, !Self.addingAccessApps.contains(id) else { return }
+                Task { @MainActor [weak self] in self?.cancelAddingAccess() }
+            },
+            center.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) {
+                [weak self] note in
+                let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                guard app?.bundleIdentifier == "com.apple.systempreferences" else { return }
+                // Back to the button: the steps stay, nothing waits any more.
+                Task { @MainActor [weak self] in
+                    guard let self, isAddingAccess else { return }
+                    accessSetup.stop()
+                    recheckTrust()
+                }
+            },
+        ]
+    }
+
+    /// The user gave up adding CapyBar (Cancel, or went to another app): stop waiting and
+    /// close the panel. A grant made later still takes effect.
+    func cancelAddingAccess() {
+        guard isAddingAccess else { return }
+        accessSetup.stop()
+        closePanel?()
+        recheckTrust()
+    }
+
+    /// Spoken by VoiceOver, which would otherwise miss a change the user didn't cause here.
+    private static func announce(_ text: String) {
+        NSAccessibility.post(
+            element: NSApp as Any, notification: .announcementRequested,
+            userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+    }
+
+    /// The one poll, and short: macOS may post nothing when the list in System Settings
+    /// changes, and the steps are on screen meanwhile. It runs only while the panel shows
+    /// them, and stops once access arrives or the panel closes.
+    private func watchGrantWhileAdding() {
+        grantWatch?.cancel()
+        grantWatch = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, let self, isAddingAccess, isPanelOpen else { return }
+                trustMayHaveChanged()
             }
         }
     }
 
     private func trustMayHaveChanged() {
-        let trusted = MenuBarScanner.isTrusted
-        guard trusted != isTrusted else { return }
-        isTrusted = trusted
+        let grant = AccessibilityTrust.grant
+        guard grant != accessSetup.grant else { return }
+        let wasTrusted = isTrusted
+        accessSetup.update(grant)
+        guard isTrusted != wasTrusted else {
+            if accessSetup.phase == .clearing && grant == .someApps {
+                Self.announce("Clear the list of apps under CapyBar.")
+            }
+            return
+        }
+        if isTrusted { Self.announce("CapyBar can hide icons now") }
+        // Hiding follows access both ways: icons come back the moment it goes.
+        apply()
         // The clock's event tap needs Accessibility, and must not outlive it: a tap left
         // behind by a revoked grant can stall clicks.
         updateClockBridge()
-        if trusted { onTrustGranted?() }
+        if isTrusted { onTrustGranted?() }
     }
 
     // MARK: - Open at Login
@@ -960,8 +1076,10 @@ final class CubbyController {
     /// Something hidden is running and hiding is allowed right now.
     private var wantsRestriction: Bool { wantsRestriction(running: runningBundleIDs) }
 
+    /// Only with full access: without it a hidden icon couldn't be opened from the panel,
+    /// so after a revoke, or a grant for some apps only, every icon shows again.
     private func wantsRestriction(running: Set<String>) -> Bool {
-        canHide && !isPaused
+        canHide && isTrusted && !isPaused
             && Allowlist.needsRestriction(
                 running: running, hidden: hidden, revealed: revealed, roomFor: roomFor, ownBundleID: ownID)
     }
@@ -1060,8 +1178,8 @@ final class CubbyController {
     /// Reads every app's status items through Accessibility, off the main thread.
     func refreshItems() {
         refreshLoginItem()
-        let trusted = MenuBarScanner.isTrusted
-        if trusted != isTrusted { isTrusted = trusted }
+        // Also the way a grant is noticed if macOS posts nothing for it.
+        trustMayHaveChanged()
         guard isTrusted, !isScanning else { return }
         isScanning = true
         let own = ownID

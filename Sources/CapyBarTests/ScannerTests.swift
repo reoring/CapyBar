@@ -105,3 +105,23 @@ func scannerTests() {
         MenuBarScanner.foldedOwners(slotPIDs: [], apps: apps, scanned: []).isEmpty,
         "nothing folded when MenuBarAgent lists no one")
 }
+
+@MainActor
+func accessibilityTrustTests() {
+    section("AccessibilityTrust.options")
+    let old = AccessibilityTrust.options(prompt: true, allApps: nil)
+    check(old.count == 1, "before macOS 27.3 only the prompt option is sent")
+    check(old["AXTrustedCheckOptionPrompt"] as? Bool == true, "the prompt option keeps its value")
+
+    let all = AccessibilityTrust.options(prompt: false, allApps: (key: "Target", value: "*"))
+    check(all["Target"] as? String == "*", "from 27.3 the check names every app, not a single one")
+    check(all["AXTrustedCheckOptionPrompt"] as? Bool == false, "a check alone never asks")
+
+    section("AccessibilityTrust.openSettings")
+    let opened = AccessibilityTrust.openSettings { _ in false }
+    check(!opened, "a failed open tells the panel to stop waiting for access")
+    let retried = AccessibilityTrust.openSettings { url in
+        url.absoluteString == "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+    }
+    check(retried, "a retry can open the Accessibility list after a failure")
+}

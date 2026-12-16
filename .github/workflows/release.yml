@@ -201,7 +201,7 @@ jobs:
           ### Install
 
           1. Unzip **CapyBar.zip** and open **CapyBar.app**. It moves itself to **Applications**.
-          2. Grant **Accessibility** when asked. Coming from 0.5 or earlier, grant it once more; later updates keep it.
+          2. Follow the steps in CapyBar to grant access. Coming from 0.5 or earlier, grant it once more; later updates keep it.
 
           Updating? Open the new version the same way: it replaces the old one in Applications.
 

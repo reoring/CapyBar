@@ -83,14 +83,14 @@ CapyBar removes the icons of the apps you choose from the menu bar. Click the ca
 ## Good to know
 
 - **Light.** Native Swift with no third-party code. Uses no CPU while idle.
-- **One permission.** Accessibility only. No Screen Recording, no Input Monitoring.
+- **One permission.** Only to see and click menu bar icons. No Screen Recording, no Input Monitoring.
 - **Private.** No analytics, no accounts. Goes online only to check for updates, if you allow it.
 - **Safe to quit.** Quit CapyBar and every icon comes back. Hidden icons stay hidden after sleep, restarts and app updates.
 
 ## Install
 
 1. [Download CapyBar](https://github.com/stepn1k/CapyBar/releases/latest/download/CapyBar.zip) and open it. It needs macOS 27.
-2. Allow Accessibility when asked.
+2. Grant access as CapyBar shows.
 3. Pick the apps to hide.
 
 Or install it with [Homebrew](https://brew.sh):
@@ -103,6 +103,8 @@ brew install --cask stepn1k/capybar/capybar
 `brew upgrade --cask capybar` updates it.
 
 If CapyBar is useful to you, give it a ⭐ on GitHub. It helps others find it.
+
+To say thanks, there's [Ko-fi](https://ko-fi.com/Q1Z22BJXA9) ☕
 
 ## FAQ
 
@@ -137,6 +139,12 @@ It can, because CapyBar uses a private part of macOS. If that changes, CapyBar s
 </details>
 
 <details>
+<summary><b>Why are the macOS warnings so scary?</b></summary>
+
+From macOS 27.3, every app that controls other apps gets these warnings. They list everything the permission could allow, not what CapyBar does. CapyBar only finds menu bar icons and opens their menus. It doesn’t read your files, messages or what you type. [See everything CapyBar can access](SECURITY.md#what-capybar-can-access).
+</details>
+
+<details>
 <summary><b>How do I uninstall it?</b></summary>
 
 Right-click the capybara and choose **Uninstall CapyBar**. It removes its settings and permission, then moves itself to the Trash.
@@ -162,4 +170,4 @@ You decide. Vote ⬆️ for the [ideas](https://github.com/stepn1k/CapyBar/discu
 
 [How it works](docs/HOW_IT_WORKS.md) · [Reliability](docs/RELIABILITY.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Questions](https://github.com/stepn1k/CapyBar/discussions) · [Report a bug](https://github.com/stepn1k/CapyBar/issues/new/choose)
 
-CapyBar is [MIT](LICENSE) licensed and free. If you'd like to say thanks, there's [Ko-fi](https://ko-fi.com/Q1Z22BJXA9) ☕
+CapyBar is [MIT](LICENSE) licensed and free.

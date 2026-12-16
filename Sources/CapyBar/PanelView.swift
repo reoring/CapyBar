@@ -2,6 +2,10 @@ import AppKit
 import CapyBarCore
 import SwiftUI
 
+// Use the State property wrapper explicitly. The 27.3 Command Line Tools include
+// the @State macro declaration but omit the SwiftUIMacros plugin it requires.
+typealias ViewState<Value> = SwiftUI.State<Value>
+
 /// Just the icons, with the gear beside them; nothing else takes room. A search field
 /// shows up above the icons only while searching, and one section of rows below them
 /// only while there is something to show: a camera or microphone in use, the VPN, a
@@ -107,7 +111,6 @@ struct PanelView: View {
                 }
             } else {
                 notReadyContent
-                VersionLabel().frame(maxWidth: .infinity)
             }
         }
     }
@@ -134,21 +137,21 @@ struct PanelView: View {
 
     @ViewBuilder private var notReadyContent: some View {
         if !controller.isRestrictionAvailable {
-            Notice(
-                symbol: "exclamationmark.triangle",
-                title: "This version of macOS isn’t supported",
-                detail: "CapyBar works on macOS 27 only."
-            )
-        } else {
-            Notice(
-                symbol: "menubar.rectangle",
-                title: "Allow CapyBar to hide icons",
-                detail: "CapyBar needs Accessibility to find and open menu bar icons."
-            ) {
-                // The first click shows the system's request, which leads to the same place.
-                Button("Open System Settings…") { controller.askForAccessibility() }
-                    .buttonStyle(.borderedProminent)
+            VStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.system(size: 26))
+                    .foregroundStyle(.secondary)
+                Text("This version of macOS isn’t supported").font(.headline)
+                Text("CapyBar works on macOS 27 only.").font(.callout).foregroundStyle(.secondary)
+                VersionLabel().padding(.top, 6)
             }
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+            .padding(.top, 6)
+        } else {
+            AccessSetupView(
+                setup: controller.accessSetup, advance: controller.askForAccessibility,
+                cancel: controller.cancelAddingAccess)
         }
     }
 
@@ -243,7 +246,7 @@ private struct IconGrid: View {
     let controller: CubbyController
     let open: (CubbyController.PanelEntry, Bool) -> Void
     let cellMoved: (String, CGRect?) -> Void
-    @State private var hovered: String?
+    @ViewState private var hovered: String?
 
     var body: some View {
         let entries = controller.visibleEntries
@@ -478,7 +481,7 @@ private struct PanelRow: View {
     let subtitle: String
     let trailingSymbol: String?
     var isFocused = false
-    @State private var isHovered = false
+    @ViewState private var isHovered = false
     @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
@@ -593,13 +596,13 @@ private struct SearchField: View {
     private var completion: String? { controller.navigator.completion }
 }
 
-private struct ArcSpinner: View {
+struct ArcSpinner: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// One turn, in seconds.
     private static let period = 0.9
-    private static let size: CGFloat = 14
-    private static let lineWidth: CGFloat = 1.75
+    var size: CGFloat = 14
+    private var lineWidth: CGFloat { size / 8 }
 
     var body: some View {
         Group {
@@ -620,47 +623,13 @@ private struct ArcSpinner: View {
     private func ring(angle: Angle) -> some View {
         ZStack {
             Circle()
-                .stroke(.secondary.opacity(0.25), lineWidth: Self.lineWidth)
+                .stroke(.secondary.opacity(0.25), lineWidth: lineWidth)
             Circle()
                 .trim(from: 0, to: 0.28)
-                .stroke(.secondary, style: StrokeStyle(lineWidth: Self.lineWidth, lineCap: .round))
+                .stroke(.secondary, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
                 .rotationEffect(angle)
         }
-        .frame(width: Self.size, height: Self.size)
-    }
-}
-
-private struct Notice<Action: View>: View {
-    let symbol: String
-    let title: String
-    let detail: String
-    @ViewBuilder var action: Action
-
-    var body: some View {
-        VStack(spacing: 8) {
-            Image(systemName: symbol)
-                .font(.system(size: 26))
-                .foregroundStyle(.secondary)
-            // A long title would otherwise wrap left-aligned under the centred icon.
-            Text(title)
-                .font(.headline)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-            Text(detail)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-            action.padding(.top, 4)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 6)
-    }
-}
-
-extension Notice where Action == EmptyView {
-    init(symbol: String, title: String, detail: String) {
-        self.init(symbol: symbol, title: title, detail: detail) { EmptyView() }
+        .frame(width: size, height: size)
     }
 }
 
