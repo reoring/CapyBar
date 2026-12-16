@@ -7,23 +7,47 @@ import SwiftUI
 /// only while there is something to show: a camera or microphone in use, the VPN, a
 /// newer version. Settings open below,
 /// so the gear never moves out from under the pointer. Keys are handled by
-/// `StatusItemController` (an AppKit monitor) and `PanelNavigator`; this view only draws
-/// their state.
+/// `StatusItemController` (an AppKit monitor) and `PanelNavigator`, typing by the search
+/// field (`SearchTextField`); this view only draws their state.
 struct PanelView: View {
     let controller: CubbyController
     /// Opens the entry's menu, or starts its app when it is not running.
     let open: (CubbyController.PanelEntry, Bool) -> Void
     let openVPN: () -> Void
     let openCapture: () -> Void
-    /// Takes typing from the system's text input (`SearchInput`).
-    let searchInput: SearchInput
+    /// Reports where an icon sits in the panel (`PanelView.space`), by entry ID.
+    let cellMoved: (String, CGRect?) -> Void
+    let searchField: SearchTextField
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        // Outside the spaced stack below, so the folded row leaves no gap.
+        VStack(alignment: .leading, spacing: 0) {
             if isReady {
-                if isSearchFieldShown {
-                    SearchField(controller: controller)
-                }
+                // Folded away until searching starts, but kept in the panel: the first letter
+                // typed lands in its field.
+                SearchField(controller: controller, field: searchField)
+                    .padding(.bottom, isSearchFieldShown ? Self.spacing : 0)
+                    .frame(height: isSearchFieldShown ? nil : 0, alignment: .top)
+                    .clipped()
+                    .opacity(isSearchFieldShown ? 1 : 0)
+                    .accessibilityHidden(!isSearchFieldShown)
+            }
+            content
+        }
+        .padding(PanelMetrics.padding)
+        .frame(width: PanelMetrics.width)
+        // The click that activates the panel should also act on the control under it.
+        .allowsWindowActivationEvents()
+        // The panel's own space: it fills the popover, so AppKit can place a menu at an icon.
+        .coordinateSpace(.named(Self.space))
+    }
+
+    /// Between the parts of the panel, top to bottom.
+    private static let spacing: CGFloat = 10
+
+    private var content: some View {
+        VStack(alignment: .leading, spacing: Self.spacing) {
+            if isReady {
                 HStack(alignment: .panelFirstRow, spacing: PanelMetrics.gearSpacing) {
                     readyContent.frame(maxWidth: .infinity, alignment: .leading)
                     GearButton(controller: controller)
@@ -86,10 +110,9 @@ struct PanelView: View {
                 VersionLabel().frame(maxWidth: .infinity)
             }
         }
-        .padding(PanelMetrics.padding)
-        .frame(width: PanelMetrics.width)
-        .background(SearchInputHost(input: searchInput).accessibilityHidden(true))
     }
+
+    nonisolated static let space = "panel"
 
     private var isReady: Bool { controller.isReady }
 
@@ -145,7 +168,7 @@ struct PanelView: View {
         } else if controller.panelEntries.isEmpty {
             EmptyCubby(controller: controller)
         } else {
-            IconGrid(controller: controller, open: open)
+            IconGrid(controller: controller, open: open, cellMoved: cellMoved)
         }
     }
 }
@@ -181,8 +204,8 @@ private struct GearButton: View {
     /// Not for scanning: every open rescans, and a spinner that comes and goes with it
     /// would flicker. An empty cubby says "Looking for icons…" instead.
     @ViewBuilder private var glyph: some View {
-        if controller.isBusy {
-            ProgressView().controlSize(.small)
+        if controller.isBusy || controller.menuCopySession?.phase == .slow {
+            ArcSpinner()
         } else {
             Image(systemName: "gearshape")
                 .font(.system(size: 15))
@@ -219,6 +242,7 @@ extension View {
 private struct IconGrid: View {
     let controller: CubbyController
     let open: (CubbyController.PanelEntry, Bool) -> Void
+    let cellMoved: (String, CGRect?) -> Void
     @State private var hovered: String?
 
     var body: some View {
@@ -241,6 +265,12 @@ private struct IconGrid: View {
                     .buttonStyle(.borderless)
                     .focusable(false)
                     .disabled(controller.isBusy)
+                    .onGeometryChange(for: CGRect.self) {
+                        $0.frame(in: .named(PanelView.space))
+                    } action: {
+                        cellMoved(entry.id, $0)
+                    }
+                    .onDisappear { cellMoved(entry.id, nil) }
                     .onHover { isInside in
                         if isInside {
                             hovered = entry.id
@@ -265,6 +295,9 @@ private struct IconGrid: View {
     private func plate(_ entry: CubbyController.PanelEntry, at position: Int) -> Color {
         let navigator = controller.navigator
         if navigator.isOnIcons, navigator.selection == position { return .accentColor.opacity(0.3) }
+        // The icon whose menu copy is coming or open stays lit, as in the menu bar: the
+        // pointer may already be on the copy.
+        if controller.menuCopySession?.itemID == entry.id { return .primary.opacity(0.08) }
         return hovered == entry.id && !controller.isBusy ? .primary.opacity(0.08) : .clear
     }
 }
@@ -279,6 +312,9 @@ private struct SecondaryClickCatcher: NSViewRepresentable {
 
     final class CatcherView: NSView {
         var action: (() -> Void)?
+
+        // Control-clicks land on this AppKit view, outside SwiftUI's gesture handling.
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
         override func hitTest(_ point: NSPoint) -> NSView? {
             guard let event = NSApp.currentEvent, Self.isSecondary(event) else { return nil }
@@ -504,47 +540,29 @@ struct VersionLabel: View {
     }
 }
 
-/// Shows the query only. Keys reach the panel through the key monitor, so arrow keys
-/// keep moving through the icons.
 private struct SearchField: View {
     let controller: CubbyController
+    let field: SearchTextField
 
     var body: some View {
         VStack(spacing: 8) {
-            // `SearchInput.firstRect` works out where the text sits from this layout.
-            HStack(spacing: SearchInput.fieldSpacing) {
+            HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
-                HStack(spacing: 0) {
-                    if !marked.isEmpty {
-                        // What an input method is still composing, underlined as in any
-                        // text field, after what is already typed.
-                        Text("\(query)\(Text(marked).underline())")
-                            .lineLimit(1)
-                            .truncationMode(.head)
-                            .layoutPriority(1)
-                    } else if !query.isEmpty {
-                        Text(query)
-                            .lineLimit(1)
-                            .truncationMode(.head)
-                            // What was typed stays whole; the grey rest gives way first.
-                            .layoutPriority(1)
+                ZStack(alignment: .leading) {
+                    if let completion {
+                        // The rest of the selected icon's name, in grey right after the caret,
+                        // like Safari's address bar. What was typed stays whole; the grey rest
+                        // gives way first.
+                        HStack(spacing: 0) {
+                            Text(query).hidden().layoutPriority(1)
+                            Text(completion).foregroundStyle(.tertiary).truncationMode(.tail)
+                        }
+                        .lineLimit(1)
+                        .accessibilityHidden(true)
                     }
-                    // Next to the grey rest the caret takes no room and sits on the seam,
-                    // so the name reads as one word and no gap looks like a typed space.
-                    Caret(since: lastEdit, isActive: !controller.isRecordingHotkey)
-                        .frame(width: completion == nil ? Caret.slot : 0)
-                    if query.isEmpty && marked.isEmpty {
-                        Text("Search").foregroundStyle(.tertiary)
-                    } else if let completion {
-                        // The rest of the selected icon's name, like Safari's address bar.
-                        Text(completion)
-                            .foregroundStyle(.tertiary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .accessibilityHidden(true)
-                    }
+                    SearchTextFieldHost(field: field, query: query)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 // In the same column as the gear and the VPN chevron below it.
@@ -561,59 +579,54 @@ private struct SearchField: View {
                 .focusable(false)
                 .help("Clear (Esc)")
                 .accessibilityLabel("Clear search")
-                .opacity(query.isEmpty && marked.isEmpty ? 0 : 1)
-                .disabled(query.isEmpty && marked.isEmpty)
+                .opacity(isEmpty ? 0 : 1)
+                .disabled(isEmpty)
             }
-            .font(.body)
+            .font(Font(SearchTextField.textFont))
             Divider()
         }
         .transaction { $0.animation = nil }
-        .onChange(of: query + marked) { lastEdit = Date() }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Search")
-        .accessibilityValue(query + marked)
     }
 
     private var query: String { controller.navigator.query }
-    private var marked: String { controller.navigator.markedText }
-    private var completion: String? { query.isEmpty ? nil : controller.navigator.completion }
-    @State private var lastEdit = Date()
+    private var isEmpty: Bool { query.isEmpty && !controller.navigator.isComposing }
+    private var completion: String? { controller.navigator.completion }
 }
 
-/// Blinks like the system caret, solid again after each keystroke. Steady with Reduce
-/// Motion; hidden (space kept) while keys go elsewhere.
-private struct Caret: View {
-    /// The last edit; the caret shows solid from here.
-    let since: Date
-    /// Typing reaches the field right now.
-    let isActive: Bool
+private struct ArcSpinner: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    /// One turn, in seconds.
+    private static let period = 0.9
+    private static let size: CGFloat = 14
+    private static let lineWidth: CGFloat = 1.75
+
     var body: some View {
-        if !isActive {
-            bar(isOn: false)
-        } else if reduceMotion {
-            bar(isOn: true)
-        } else {
-            TimelineView(.periodic(from: since, by: 0.5)) { context in
-                // Rounded: the timeline's dates fall on the half seconds, and a tick that
-                // came out a hair short must not count as the one before.
-                let tick = Int((context.date.timeIntervalSince(since) / 0.5).rounded())
-                bar(isOn: tick % 2 == 0)
+        Group {
+            if reduceMotion {
+                ring(angle: .zero)
+            } else {
+                TimelineView(.animation) { context in
+                    let turn =
+                        context.date.timeIntervalSinceReferenceDate
+                        .truncatingRemainder(dividingBy: Self.period) / Self.period
+                    ring(angle: .degrees(turn * 360))
+                }
             }
         }
+        .accessibilityHidden(true)
     }
 
-    private static let width: CGFloat = 1.5
-    /// The room the caret takes between two texts: itself and a point on each side.
-    static let slot = width + 2
-
-    private func bar(isOn: Bool) -> some View {
-        Rectangle()
-            .fill(Color.accentColor)
-            .frame(width: Self.width, height: 15)
-            .opacity(isOn ? 1 : 0)
-            .accessibilityHidden(true)
+    private func ring(angle: Angle) -> some View {
+        ZStack {
+            Circle()
+                .stroke(.secondary.opacity(0.25), lineWidth: Self.lineWidth)
+            Circle()
+                .trim(from: 0, to: 0.28)
+                .stroke(.secondary, style: StrokeStyle(lineWidth: Self.lineWidth, lineCap: .round))
+                .rotationEffect(angle)
+        }
+        .frame(width: Self.size, height: Self.size)
     }
 }
 

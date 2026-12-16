@@ -43,7 +43,7 @@ CapyBar removes the icons of the apps you choose from the menu bar. Click the ca
 ## Features
 
 - **Hide the icons you pick.** Switch an app on and its icon leaves the menu bar. Switch it off to bring the icon back.
-- **Open them from the panel.** Click the capybara, then an icon, and its menu opens.
+- **Open them from the panel.** Click the capybara, then an icon, and its menu opens right over the panel, without the icon coming back to the menu bar. Apps that show a window instead of a menu open at their own icon for a moment.
 - **Find an icon from the keyboard.** Set a shortcut, type a few letters, press <kbd>Return</kbd>.
 - **See your VPN.** The capybara wears a small shield while a VPN is on.
 - **Know when the mic or camera is on.** An orange or green dot shows on the capybara.

@@ -57,6 +57,22 @@ final class CubbyController {
     private(set) var appOrder: [String]
     private(set) var isScanning = false
     private(set) var isBusy = false
+
+    struct MenuCopySession {
+        enum Phase { case reading, slow, open }
+
+        // A second click on the same icon must not reuse a pending read.
+        let request = UUID()
+        let itemID: String
+        let fromPanel: Bool
+        var phase = Phase.reading
+    }
+
+    private(set) var menuCopySession: MenuCopySession?
+    // Avoid flashing the spinner for fast reads.
+    static let slowMenuRead: Duration = .milliseconds(300)
+    @ObservationIgnored private var isPanelOpen = false
+    var acceptsOpen: Bool { !isBusy && menuCopySession == nil }
     /// A move to /Applications started from the panel is under way.
     private(set) var isMoving = false
     /// The last thing that happened, until the panel has shown it (see `PanelNotes`).
@@ -77,6 +93,9 @@ final class CubbyController {
     @ObservationIgnored var takeKeyboard: (() -> Void)?
     /// Opens the panel (set by the status item), to show why a click on an icon failed.
     @ObservationIgnored var showPanel: (() -> Void)?
+    @ObservationIgnored var showMenuCopy:
+        ((_ entries: [MenuCopyEntry], _ request: UUID, _ choose: @escaping @MainActor (Int) -> Void) -> Void)?
+    @ObservationIgnored var closePanel: (() -> Void)?
     /// Called when the shortcut changes, so the status item's tooltip can show it.
     @ObservationIgnored var onHotkeyChange: (() -> Void)?
 
@@ -231,7 +250,7 @@ final class CubbyController {
             // at the top) and the keys that work where Tab or the arrows went.
             switch route {
             case .key(.tab), .key(.backTab), .key(.escape), .key(.left), .key(.right), .key(.up), .key(.down): break
-            case .key(.returnKey), .key(.text(" ")), .key(.moveItemUp), .key(.moveItemDown):
+            case .key(.returnKey), .key(.space), .key(.moveItemUp), .key(.moveItemDown):
                 if navigator.isOnIcons { return .ignored }
             default: return .ignored
             }
@@ -241,10 +260,6 @@ final class CubbyController {
             return .ignored
         case .openSearch:
             navigator.openSearch()
-            return .handled
-        case .paste:
-            guard let text = NSPasteboard.general.string(forType: .string) else { return .handled }
-            navigator.paste(text)
             return .handled
         case .key(let key):
             let effect = navigator.handle(key, isRepeat: isRepeat)
@@ -309,23 +324,12 @@ final class CubbyController {
         navigator.setZones(panelZones, rows: rows, tiles: settingsTiles(in: rows))
     }
 
-    /// Typing reaches the search: keys that may type go to the system's text input
-    /// first (`StatusItemController.panelKey`), which hands back the text.
     var acceptsTyping: Bool { isReady && hasIconKeys }
 
-    /// What an input method is composing, shown in the search field until it is done.
-    func composeSearch(_ text: String) {
-        // Dropping what was composed always goes through, so no underline stays behind.
-        guard acceptsTyping || text.isEmpty else { return }
-        updateNavigatorZones()
-        navigator.setMarkedText(text)
-    }
-
-    /// An input method rewrote what was typed (holding a key to pick an accented letter).
-    func replaceSearch(with text: String) {
+    func editSearch(_ text: String, isComposing: Bool) {
         guard acceptsTyping else { return }
         updateNavigatorZones()
-        navigator.setQuery(text)
+        navigator.edit(text, isComposing: isComposing)
     }
 
     /// Drops what an input method is composing, so it never comes back into a search
@@ -342,6 +346,7 @@ final class CubbyController {
     /// selected, so typing and Return both work at once.
     func panelOpened(fromKeyboard: Bool) {
         if fromKeyboard { navigator.openSearch() }
+        isPanelOpen = true
         // Before Accessibility is granted the panel shows the request instead of notes.
         notes.panelOpened(showsNotes: isReady)
     }
@@ -351,6 +356,9 @@ final class CubbyController {
 
     /// The panel closed: what it showed has been seen. Safe to call more than once.
     func panelClosed() {
+        isPanelOpen = false
+        // A copy asked for from the panel would open over nothing, or over a panel opened since.
+        if menuCopySession?.fromPanel == true { menuCopySession = nil }
         navigator.reset()
         notes.panelClosed()
         refusedHotkey = nil
@@ -905,7 +913,7 @@ final class CubbyController {
 
     /// Not while an icon's menu is being opened: that reveal owns the restriction.
     private func liftForClock() -> Bool {
-        guard isTrusted, !isBusy, restriction.suspend() else { return false }
+        guard isTrusted, acceptsOpen, restriction.suspend() else { return false }
         clockLift = watchLift()
         return true
     }
@@ -1180,12 +1188,16 @@ final class CubbyController {
     // MARK: - Opening a hidden item
 
     /// What a click on a panel entry does. `secondary` (a right click) asks for the
-    /// item's right-click menu; an app not running just launches either way.
+    /// item's right-click menu; an app not running just launches either way. The panel
+    /// closes first, unless the item's menu copy opens over it.
     func open(_ entry: PanelEntry, secondary: Bool = false) {
         lastClick = .now
         if let item = entry.item {
             open(item, secondary: secondary)
-        } else if let pid = entry.pid {
+            return
+        }
+        closePanel?()
+        if let pid = entry.pid {
             openUnscanned(bundleID: entry.bundleID, pid: pid, secondary: secondary)
         } else {
             launch(entry.bundleID)
@@ -1270,16 +1282,80 @@ final class CubbyController {
         isBusy = false
     }
 
+    /// Keep the panel open while trying a copy. The real menu needs the panel closed.
+    private func open(_ item: MenuBarItem, secondary: Bool = false) {
+        guard !secondary, MenuCopy.isOffered(isPaused: isPaused, isHidden: hidden.contains(item.bundleID)) else {
+            closePanel?()
+            return reveal(item, secondary: secondary)
+        }
+        guard canReveal() else { return }
+        // Keep the panel's height and highlights stable under the menu.
+        let session = MenuCopySession(itemID: item.id, fromPanel: isPanelOpen)
+        menuCopySession = session
+        Task { [weak self] in
+            try? await Task.sleep(for: Self.slowMenuRead)
+            guard let self, menuCopySession?.request == session.request, menuCopySession?.phase == .reading else {
+                return
+            }
+            menuCopySession?.phase = .slow
+        }
+        revealQueue.async { [weak self] in
+            let read = MenuCopy.read(item)
+            Task { @MainActor [weak self] in
+                guard let self, menuCopySession?.request == session.request else { return }
+                switch read {
+                case .success(let copy):
+                    logger.info(
+                        "menu of \(item.bundleID, privacy: .public): copy, \(copy.entries.count) entries, truncated \(copy.truncated)"
+                    )
+                    menuCopySession?.phase = .open
+                    showMenuCopy?(copy.entries, session.request) { [weak self] handle in
+                        self?.press(handle, of: copy, item: item)
+                    }
+                case .failure(let miss):
+                    logger.info(
+                        "menu of \(item.bundleID, privacy: .public): reveal, \(miss.rawValue, privacy: .public)")
+                    menuCopySession = nil
+                    closePanel?()
+                    reveal(item, secondary: false)
+                }
+            }
+        }
+    }
+
+    private func press(_ handle: Int, of copy: MenuCopy, item: MenuBarItem) {
+        // The copy can stay open for minutes: the app may be gone, or its pid reused.
+        guard AppIdentity.isRunning(item.bundleID, pid: item.pid) else { return rebuildEntries() }
+        revealQueue.async { [weak self] in
+            let error = copy.press(handle)
+            guard error != .success else { return }
+            Task { @MainActor [weak self] in
+                // A timeout counts as done: the app may be showing a dialog, and a second
+                // press could do the entry twice.
+                let done = error == .cannotComplete
+                logger.info(
+                    "menu of \(item.bundleID, privacy: .public): press \(error.rawValue), \(done ? "counted as done" : "reveal", privacy: .public)"
+                )
+                if !done { self?.reveal(item, secondary: false) }
+            }
+        }
+    }
+
     /// Reveals the item's app for a moment, opens its menu, hides it again once closed.
-    func open(_ item: MenuBarItem, secondary: Bool = false) {
+    private func reveal(_ item: MenuBarItem, secondary: Bool) {
         guard canReveal() else { return }
         beginReveal(item.bundleID)
         apply { [weak self] in self?.press(item, secondary: secondary) }
     }
 
+    func menuCopyClosed(_ request: UUID) {
+        guard menuCopySession?.request == request else { return }
+        menuCopySession = nil
+    }
+
     /// Not while another reveal runs, and only with Accessibility.
     private func canReveal() -> Bool {
-        guard !isBusy else { return false }
+        guard acceptsOpen else { return false }
         // A reveal sent while lifted for the clock would wait for Notification Center.
         restoreAfterLift()
         guard isTrusted else {

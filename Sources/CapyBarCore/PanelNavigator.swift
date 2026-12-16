@@ -55,9 +55,7 @@ public struct PanelNavigator: Equatable, Sendable {
     }
 
     public enum Key: Equatable, Sendable {
-        /// Printable text; anything else (control characters) is ignored.
-        case text(String)
-        case deleteBackward
+        case space, deleteBackward
         case left, right, up, down
         case returnKey
         case escape
@@ -88,10 +86,8 @@ public struct PanelNavigator: Equatable, Sendable {
     /// The titles of every icon in the panel, in panel order.
     public private(set) var titles: [String]
     public private(set) var query = ""
-    /// What an input method is still composing (Japanese kana before conversion, a Korean
-    /// syllable, a dead key's accent): shown after the query, underlined, and not yet
-    /// searched for. Empty the rest of the time.
-    public private(set) var markedText = ""
+    /// Marked text stays in the field and out of the query until committed.
+    public private(set) var isComposing = false
     /// Indices into `titles` that match the query, best first: what the panel shows.
     public private(set) var results: [Int]
     /// Position in `results`; nil until the keyboard is used.
@@ -136,7 +132,7 @@ public struct PanelNavigator: Equatable, Sendable {
     /// caret: what Return opens. Only while the keys work on the icons, and only when that
     /// title starts with the query. Shown the way Tab writes it (`fieldText`).
     public var completion: String? {
-        guard isSearching, markedText.isEmpty, isOnIcons, let index = selectedIndex,
+        guard isSearching, !isComposing, isOnIcons, let index = selectedIndex,
             let rest = PanelSearch.completion(of: query, in: titles[index]).map(Self.fieldText),
             !rest.isEmpty
         else { return nil }
@@ -185,7 +181,7 @@ public struct PanelNavigator: Equatable, Sendable {
     /// Back to the start, for a panel that closed.
     public mutating func reset() {
         query = ""
-        markedText = ""
+        isComposing = false
         selection = nil
         isSearchFieldOpen = false
         focus = nil
@@ -206,24 +202,33 @@ public struct PanelNavigator: Equatable, Sendable {
     public mutating func clearSearch() {
         let selectedTitle = selectedIndex.map { titles[$0] }
         query = ""
-        markedText = ""
+        isComposing = false
         refilter(keeping: selectedTitle)
     }
 
-    /// An input method started, changed or dropped what it is composing. Composing types
-    /// into the search like a key does: the field opens and the keys go to the icons.
-    public mutating func setMarkedText(_ text: String) {
-        markedText = Self.fieldText(text)
-        guard !markedText.isEmpty else { return }
-        isSearchFieldOpen = true
-        if !isOnIcons { focus = .icons }
+    /// The field reports its full text, excluding any uncommitted input.
+    public mutating func edit(_ text: String, isComposing: Bool = false) {
+        self.isComposing = isComposing
+        var clean = String(text.filter(Self.isPrintable).prefix(Self.maxQueryLength))
+        if clean.allSatisfy(\.isWhitespace) { clean = "" }
+        if isComposing || !clean.isEmpty {
+            isSearchFieldOpen = true
+            if !isOnIcons { focus = .icons }
+        }
+        guard clean != query else { return }
+        // Editing selects a new match even if the previously focused row disappeared.
+        lostFocus = false
+        query = clean
+        refilter(keeping: nil)
     }
 
-    /// ⌘V: the pasted text is added to the query.
-    public mutating func paste(_ text: String) {
-        isSearchFieldOpen = true
-        if !isOnIcons { focus = .icons }
-        setQuery(query + text)
+    public func sendsToField(_ route: PanelKeyRoute) -> Bool {
+        switch route {
+        case .textInput: true
+        case .key(.deleteBackward): isSearching
+        case .key(.space): isSearching && isOnIcons && !lostFocus
+        default: false
+        }
     }
 
     /// The panel opened from the keyboard: show where Return would go.
@@ -231,26 +236,11 @@ public struct PanelNavigator: Equatable, Sendable {
         if selection == nil, !results.isEmpty { selection = 0 }
     }
 
-    /// Sets the query, keeping only printable text: an input method that rewrites what
-    /// was typed (holding a key to pick an accented letter) or a paste.
-    public mutating func setQuery(_ text: String) {
-        var clean = String(text.filter(Self.isPrintable).prefix(Self.maxQueryLength))
-        if clean.allSatisfy(\.isWhitespace) { clean = "" }
-        if !clean.isEmpty {
-            isSearchFieldOpen = true
-            if !isOnIcons { focus = .icons }
-        }
-        guard clean != query else { return }
-        query = clean
-        refilter(keeping: nil)
-    }
-
-    /// `isRepeat`: the key is held down. It still moves and types, but presses only once,
-    /// so holding Space never flips a switch back and forth.
+    /// Holding a key moves the selection but activates it only once.
     public mutating func handle(_ key: Key, isRepeat: Bool = false) -> Effect {
         if lostFocus {
             lostFocus = false
-            if key == .returnKey || key == .text(" ") { return .handled }
+            if key == .returnKey || key == .space { return .handled }
         }
         let effect = handleKey(key)
         switch effect {
@@ -274,21 +264,9 @@ public struct PanelNavigator: Equatable, Sendable {
             return .handled
         case .backTab: return moveFocus(by: -1)
         case .moveItemUp, .moveItemDown: return .ignored
-        case .text(let text):
-            let printable = text.filter(Self.isPrintable)
-            guard !printable.isEmpty else { return .ignored }
-            // A leading space would only hide everything; ignore it like Spotlight does.
-            guard !(query.isEmpty && printable.allSatisfy(\.isWhitespace)) else { return .handled }
-            guard query.count + printable.count <= Self.maxQueryLength else { return .handled }
-            query += printable
-            isSearchFieldOpen = true
-            refilter(keeping: nil)
-            return .handled
-        case .deleteBackward:
-            guard !query.isEmpty else { return isSearchFieldOpen ? .handled : .ignored }
-            query.removeLast()
-            refilter(keeping: nil)
-            return .handled
+        // In a nonempty search the field handles both keys at the insertion point.
+        case .space: return .handled
+        case .deleteBackward: return isSearchFieldOpen ? .handled : .ignored
         case .left, .right, .up, .down: return moveOnIcons(key)
         case .returnKey:
             guard !results.isEmpty else { return .handled }
@@ -306,7 +284,7 @@ public struct PanelNavigator: Equatable, Sendable {
     private mutating func handleOutsideIcons(_ key: Key) -> Effect? {
         guard let focus, focus != .icons else { return nil }
         switch (focus, key) {
-        case (_, .returnKey), (_, .text(" ")): return .activate(focus)
+        case (_, .returnKey), (_, .space): return .activate(focus)
         case (.settingsRows, .up), (.settingsRows, .down), (.settingsRows, .left), (.settingsRows, .right):
             guard !rows.isEmpty else { return .handled }
             // The first arrow only shows where the choice is.
@@ -333,7 +311,7 @@ public struct PanelNavigator: Equatable, Sendable {
         case (_, .down): return moveAmongLowerZones(from: focus, by: 1)
         case (_, .left), (_, .right), (_, .moveItemUp), (_, .moveItemDown):
             return .handled
-        case (_, .text), (_, .deleteBackward): self.focus = .icons
+        case (_, .deleteBackward): self.focus = .icons
         case (_, .tab), (_, .backTab), (_, .escape): break
         }
         return nil
@@ -573,12 +551,7 @@ public enum PanelKeyRoute: Equatable, Sendable {
     case key(PanelNavigator.Key)
     /// ⌘F.
     case openSearch
-    /// ⌘V.
-    case paste
-    /// A key that may type, but whose text only the system's text input can tell: a
-    /// dead key (´ then e is é) and ⌥ with a letter (ą on a Polish keyboard). Plain
-    /// letters are `.key(.text)`; both go through the text input, so input methods
-    /// (Japanese, Chinese, Korean) can compose.
+    /// Typing, dead keys and Edit menu shortcuts go to AppKit.
     case textInput
     /// Not the panel's: menus, other shortcuts, keys with no meaning here.
     case passThrough
@@ -588,7 +561,9 @@ public enum PanelKeyRoute: Equatable, Sendable {
         if modifiers.contains(.command) {
             switch keyCode {
             case 3 where modifiers == [.command]: self = .openSearch
-            case 9 where modifiers == [.command]: self = .paste
+            // V, C, X, A, Z; ⇧⌘Z redoes.
+            case _ where modifiers == [.command] && [9, 8, 7, 0, 6].contains(keyCode): self = .textInput
+            case 6 where modifiers == [.command, .shift]: self = .textInput
             default: self = .passThrough
             }
             return
@@ -616,20 +591,8 @@ public enum PanelKeyRoute: Equatable, Sendable {
         }
         // With ⌥ only what types is ours: ⌥Tab, ⌥← and the like go on.
         switch plain {
-        case .key(.text), .textInput: self = .textInput
+        case .key(.space), .textInput: self = .textInput
         default: self = .passThrough
-        }
-    }
-
-    /// Goes to the text input rather than straight to the panel: a key that may type,
-    /// except Space, which presses the row Tab chose. Delete too: Korean takes back the
-    /// last letter of a syllable (한 to 하) by rewriting it. What the text input leaves
-    /// alone comes back to the panel.
-    public var mayType: Bool {
-        switch self {
-        case .textInput, .key(.deleteBackward): true
-        case .key(.text(let text)): text != " "
-        default: false
         }
     }
 
@@ -649,12 +612,11 @@ public enum PanelKeyRoute: Equatable, Sendable {
         case Code.forwardDelete, 115, 119, 116, 121, 114: return .passThrough
         case _ where KeyCombo.functionKeys.contains(keyCode): return .passThrough
         default:
-            // No characters: a dead key, waiting for the letter it goes on.
-            guard !characters.isEmpty else { return .textInput }
+            if characters == " " { return .key(.space) }
             // Function-key characters (arrows on other keyboards and the like) are in
             // Unicode's private-use area: not text.
             let isFunction = characters.unicodeScalars.contains { (0xF700...0xF8FF).contains($0.value) }
-            return isFunction ? .passThrough : .key(.text(characters))
+            return isFunction ? .passThrough : .textInput
         }
     }
 }
