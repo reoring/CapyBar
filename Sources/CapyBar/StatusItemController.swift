@@ -21,8 +21,8 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     private var previousApp: NSRunningApplication?
     /// Watches key-downs while the panel is open (see `panelKey`).
     private var keyMonitor: Any?
-    /// Takes the keys that may type and gives back text in any language (`SearchInput`).
-    private let searchInput = SearchInput()
+    /// The panel's search field, which types in any language (`SearchTextField`).
+    private let searchField = SearchTextField()
     /// Where each icon sits in the panel, by entry ID, so a menu copy opens at its icon.
     private var cellFrames: [String: CGRect] = [:]
     init(controller: CubbyController) {
@@ -44,7 +44,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
                 openVPN: { [weak self] in self?.openVPN() },
                 openCapture: { [weak self] in self?.openCapture() },
                 cellMoved: { [weak self] id, frame in self?.cellFrames[id] = frame },
-                searchInput: searchInput))
+                searchField: searchField))
         // Without this NSPopover lays itself out for its default 320×320 content and keeps
         // the bottom edge when SwiftUI shrinks it, so the panel hangs far below the icon.
         panel.sizingOptions = [.preferredContentSize]
@@ -73,7 +73,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         controller.onVPNChange = { [weak self] in self?.statusChanged() }
         controller.onCaptureChange = { [weak self] in self?.statusChanged() }
         statusChanged()
-        connectSearchInput()
+        connectSearchField()
 
         outsideClicks = OutsideClickWatcher(
             insideFrames: { [weak self] in
@@ -98,7 +98,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     func popoverDidClose(_ notification: Notification) {
         outsideClicks?.stop()
         stopKeyMonitor()
-        searchInput.discard()
+        searchField.stopEditing()
         lastClose = Date()
         controller.showsSettings = false
         controller.panelClosed()
@@ -143,39 +143,59 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         keyMonitor = nil
     }
 
-    /// Returns true when the panel used the key.
+    /// Returns true when the panel used the key; false lets it go on to the search field.
     private func panelKey(_ event: NSEvent) -> Bool {
         // The shortcut recorder in settings has its own monitor; alerts get their keys.
         guard popover.isShown, !controller.isRecordingHotkey,
             event.window == nil || event.window === popover.contentViewController?.view.window
         else { return false }
         // An input method in the middle of something gets every key: Return, Space and the
-        // arrows choose among its candidates. What it leaves alone goes on below.
-        if searchInput.isComposing, searchInput.handle(event) { return true }
+        // arrows choose among its candidates. What it leaves alone comes back (`fieldCommand`).
+        if searchField.isComposing { return typeInField() }
         let route = PanelKeyRoute(
             keyCode: event.keyCode, characters: event.characters ?? "",
             modifiers: KeyCombo.Modifiers(event.modifierFlags))
-        if route.mayType, controller.acceptsTyping, searchInput.handle(event) { return true }
-        let query = controller.navigator.query
-        let used = perform(controller.handlePanelKey(route, isRepeat: event.isARepeat))
-        // The panel changed the query itself (Escape, Tab, Delete, ⌘V): what an input method
-        // was working on is gone, so what it commits as it lets go (Korean hands back its
-        // last syllable) must not come back.
-        if controller.navigator.query != query { searchInput.discard() }
-        return used
+        // Delete in an empty field is the panel's: it swallows it, so nothing beeps. ⌘V and
+        // the like reach the field through the app's Edit menu (`main.swift`).
+        if route.mayType || route == .editing, controller.acceptsTyping,
+            route != .key(.deleteBackward) || !controller.navigator.query.isEmpty
+        {
+            searchField.takeFocus()
+            return typeInField()
+        }
+        return perform(controller.handlePanelKey(route, isRepeat: event.isARepeat))
     }
 
-    /// Typing comes back from the system's text input: a letter, a word an input method
-    /// put together, or a rewrite of the query.
-    private func connectSearchInput() {
-        searchInput.query = { [weak self] in self?.controller.navigator.query ?? "" }
-        searchInput.onInsert = { [weak self] text in
-            guard let self else { return }
-            _ = perform(controller.handlePanelKey(.key(.text(text))))
+    /// Lets the key go on to the search field, and reads the field once it is done with it.
+    private func typeInField() -> Bool {
+        DispatchQueue.main.async { [weak self] in self?.searchField.report() }
+        return false
+    }
+
+    /// The search field reports what it holds; keys it leaves alone come back to the panel.
+    private func connectSearchField() {
+        searchField.onEdit = { [weak self] text, isComposing in
+            self?.controller.editSearch(text, isComposing: isComposing)
         }
-        searchInput.onReplace = { [weak self] text in self?.controller.replaceSearch(with: text) }
-        searchInput.onMark = { [weak self] text in self?.controller.composeSearch(text) }
-        controller.discardComposition = { [weak self] in self?.searchInput.discard() }
+        searchField.onCommand = { [weak self] selector in self?.fieldCommand(selector) ?? false }
+        controller.discardComposition = { [weak self] in self?.searchField.discardComposition() }
+    }
+
+    /// A key an input method left alone (an arrow, Return, Escape once it is done), as the
+    /// command the field was asked for. True when the panel took it.
+    private func fieldCommand(_ selector: Selector) -> Bool {
+        let keys: [Selector: PanelNavigator.Key] = [
+            #selector(NSResponder.moveUp(_:)): .up,
+            #selector(NSResponder.moveDown(_:)): .down,
+            #selector(NSResponder.moveLeft(_:)): .left,
+            #selector(NSResponder.moveRight(_:)): .right,
+            #selector(NSResponder.insertNewline(_:)): .returnKey,
+            #selector(NSResponder.insertTab(_:)): .tab,
+            #selector(NSResponder.insertBacktab(_:)): .backTab,
+            #selector(NSResponder.cancelOperation(_:)): .escape,
+        ]
+        guard let key = keys[selector] else { return false }
+        return perform(controller.handlePanelKey(.key(key)))
     }
 
     /// Does what a key asked the panel for. Returns true when the panel used the key.
@@ -283,8 +303,8 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         }
         let window = popover.contentViewController?.view.window
         window?.makeKey()
-        // Input methods talk to the first responder.
-        window?.makeFirstResponder(searchInput)
+        // Typing goes to the search field.
+        searchField.takeFocus()
     }
 
     /// Opens the panel, on the app list when asked to or when nothing is hidden yet. It

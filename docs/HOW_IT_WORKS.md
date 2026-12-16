@@ -46,7 +46,7 @@ The shortcut you record is registered with Carbon's `RegisterEventHotKey`, which
 
 Search matches the names in the panel, ignoring case and accents: prefix first, then word starts, then initials ("im" for iStat Menus), then anywhere. When the selected name starts with what you typed, the rest of it shows in grey after the caret, so you see what Return opens. Tab fills it in; with nothing left to fill, Tab moves on to the next part of the panel.
 
-Typing goes through macOS's text input, as in any text field, so it works in every language: input methods compose (Japanese, Chinese, Korean), dead keys put accents on letters, and ⌥ letters type. The arrows, Return, Tab and Escape stay with the panel, except while an input method is composing: then they choose among its candidates.
+The search field is an ordinary macOS text field, so typing works in every language: input methods compose (Japanese, Chinese, Korean), dead keys put accents on letters, and ⌥ letters type. The panel reads its own keys first and hands the field only the keys that may type, so the arrows, Return, Tab, Escape and Space stay with the panel, except while an input method is composing: then they choose among its candidates.
 
 ## Private API safety
 

@@ -7,8 +7,8 @@ import SwiftUI
 /// only while there is something to show: a camera or microphone in use, the VPN, a
 /// newer version. Settings open below,
 /// so the gear never moves out from under the pointer. Keys are handled by
-/// `StatusItemController` (an AppKit monitor) and `PanelNavigator`; this view only draws
-/// their state.
+/// `StatusItemController` (an AppKit monitor) and `PanelNavigator`, typing by the search
+/// field (`SearchTextField`); this view only draws their state.
 struct PanelView: View {
     let controller: CubbyController
     /// Opens the entry's menu, or starts its app when it is not running.
@@ -17,15 +17,36 @@ struct PanelView: View {
     let openCapture: () -> Void
     /// Reports where an icon sits in the panel (`PanelView.space`), by entry ID.
     let cellMoved: (String, CGRect?) -> Void
-    /// Takes typing from the system's text input (`SearchInput`).
-    let searchInput: SearchInput
+    /// The search field, which takes typing (`SearchTextField`).
+    let searchField: SearchTextField
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        // Outside the spaced stack below, so the folded row leaves no gap.
+        VStack(alignment: .leading, spacing: 0) {
             if isReady {
-                if isSearchFieldShown {
-                    SearchField(controller: controller)
-                }
+                // Folded away until searching starts, but kept in the panel: the first letter
+                // typed lands in its field.
+                SearchField(controller: controller, field: searchField)
+                    .padding(.bottom, isSearchFieldShown ? Self.spacing : 0)
+                    .frame(height: isSearchFieldShown ? nil : 0, alignment: .top)
+                    .clipped()
+                    .opacity(isSearchFieldShown ? 1 : 0)
+                    .accessibilityHidden(!isSearchFieldShown)
+            }
+            content
+        }
+        .padding(PanelMetrics.padding)
+        .frame(width: PanelMetrics.width)
+        // The panel's own space: it fills the popover, so AppKit can place a menu at an icon.
+        .coordinateSpace(.named(Self.space))
+    }
+
+    /// Between the parts of the panel, top to bottom.
+    private static let spacing: CGFloat = 10
+
+    private var content: some View {
+        VStack(alignment: .leading, spacing: Self.spacing) {
+            if isReady {
                 HStack(alignment: .panelFirstRow, spacing: PanelMetrics.gearSpacing) {
                     readyContent.frame(maxWidth: .infinity, alignment: .leading)
                     GearButton(controller: controller)
@@ -88,11 +109,6 @@ struct PanelView: View {
                 VersionLabel().frame(maxWidth: .infinity)
             }
         }
-        .padding(PanelMetrics.padding)
-        .frame(width: PanelMetrics.width)
-        // The panel's own space: it fills the popover, so AppKit can place a menu at an icon.
-        .coordinateSpace(.named(Self.space))
-        .background(SearchInputHost(input: searchInput).accessibilityHidden(true))
     }
 
     nonisolated static let space = "panel"
@@ -524,43 +540,27 @@ struct VersionLabel: View {
 /// keep moving through the icons.
 private struct SearchField: View {
     let controller: CubbyController
+    let field: SearchTextField
 
     var body: some View {
         VStack(spacing: 8) {
-            // `SearchInput.firstRect` works out where the text sits from this layout.
-            HStack(spacing: SearchInput.fieldSpacing) {
+            HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
-                HStack(spacing: 0) {
-                    if !marked.isEmpty {
-                        // What an input method is still composing, underlined as in any
-                        // text field, after what is already typed.
-                        Text("\(query)\(Text(marked).underline())")
-                            .lineLimit(1)
-                            .truncationMode(.head)
-                            .layoutPriority(1)
-                    } else if !query.isEmpty {
-                        Text(query)
-                            .lineLimit(1)
-                            .truncationMode(.head)
-                            // What was typed stays whole; the grey rest gives way first.
-                            .layoutPriority(1)
+                ZStack(alignment: .leading) {
+                    if let completion {
+                        // The rest of the selected icon's name, in grey right after the caret,
+                        // like Safari's address bar. What was typed stays whole; the grey rest
+                        // gives way first.
+                        HStack(spacing: 0) {
+                            Text(query).hidden().layoutPriority(1)
+                            Text(completion).foregroundStyle(.tertiary).truncationMode(.tail)
+                        }
+                        .lineLimit(1)
+                        .accessibilityHidden(true)
                     }
-                    // Next to the grey rest the caret takes no room and sits on the seam,
-                    // so the name reads as one word and no gap looks like a typed space.
-                    Caret(since: lastEdit, isActive: !controller.isRecordingHotkey)
-                        .frame(width: completion == nil ? Caret.slot : 0)
-                    if query.isEmpty && marked.isEmpty {
-                        Text("Search").foregroundStyle(.tertiary)
-                    } else if let completion {
-                        // The rest of the selected icon's name, like Safari's address bar.
-                        Text(completion)
-                            .foregroundStyle(.tertiary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .accessibilityHidden(true)
-                    }
+                    SearchTextFieldHost(field: field, query: query)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 // In the same column as the gear and the VPN chevron below it.
@@ -577,23 +577,18 @@ private struct SearchField: View {
                 .focusable(false)
                 .help("Clear (Esc)")
                 .accessibilityLabel("Clear search")
-                .opacity(query.isEmpty && marked.isEmpty ? 0 : 1)
-                .disabled(query.isEmpty && marked.isEmpty)
+                .opacity(isEmpty ? 0 : 1)
+                .disabled(isEmpty)
             }
-            .font(.body)
+            .font(Font(SearchTextField.textFont))
             Divider()
         }
         .transaction { $0.animation = nil }
-        .onChange(of: query + marked) { lastEdit = Date() }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Search")
-        .accessibilityValue(query + marked)
     }
 
     private var query: String { controller.navigator.query }
-    private var marked: String { controller.navigator.markedText }
+    private var isEmpty: Bool { query.isEmpty && !controller.navigator.isComposing }
     private var completion: String? { query.isEmpty ? nil : controller.navigator.completion }
-    @State private var lastEdit = Date()
 }
 
 /// A thin arc turning on a faint ring, drawn like the gear it stands in for: the system's
@@ -632,43 +627,6 @@ private struct ArcSpinner: View {
                 .rotationEffect(angle)
         }
         .frame(width: Self.size, height: Self.size)
-    }
-}
-
-/// Blinks like the system caret, solid again after each keystroke. Steady with Reduce
-/// Motion; hidden (space kept) while keys go elsewhere.
-private struct Caret: View {
-    /// The last edit; the caret shows solid from here.
-    let since: Date
-    /// Typing reaches the field right now.
-    let isActive: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        if !isActive {
-            bar(isOn: false)
-        } else if reduceMotion {
-            bar(isOn: true)
-        } else {
-            TimelineView(.periodic(from: since, by: 0.5)) { context in
-                // Rounded: the timeline's dates fall on the half seconds, and a tick that
-                // came out a hair short must not count as the one before.
-                let tick = Int((context.date.timeIntervalSince(since) / 0.5).rounded())
-                bar(isOn: tick % 2 == 0)
-            }
-        }
-    }
-
-    private static let width: CGFloat = 1.5
-    /// The room the caret takes between two texts: itself and a point on each side.
-    static let slot = width + 2
-
-    private func bar(isOn: Bool) -> some View {
-        Rectangle()
-            .fill(Color.accentColor)
-            .frame(width: Self.width, height: 15)
-            .opacity(isOn ? 1 : 0)
-            .accessibilityHidden(true)
     }
 }
 

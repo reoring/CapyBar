@@ -88,10 +88,10 @@ public struct PanelNavigator: Equatable, Sendable {
     /// The titles of every icon in the panel, in panel order.
     public private(set) var titles: [String]
     public private(set) var query = ""
-    /// What an input method is still composing (Japanese kana before conversion, a Korean
-    /// syllable, a dead key's accent): shown after the query, underlined, and not yet
-    /// searched for. Empty the rest of the time.
-    public private(set) var markedText = ""
+    /// An input method is still composing in the search field (Japanese kana before
+    /// conversion, a Korean syllable, a dead key's accent). What it composes is not
+    /// searched for yet; `query` is only what was typed before it.
+    public private(set) var isComposing = false
     /// Indices into `titles` that match the query, best first: what the panel shows.
     public private(set) var results: [Int]
     /// Position in `results`; nil until the keyboard is used.
@@ -136,7 +136,7 @@ public struct PanelNavigator: Equatable, Sendable {
     /// caret: what Return opens. Only while the keys work on the icons, and only when that
     /// title starts with the query. Shown the way Tab writes it (`fieldText`).
     public var completion: String? {
-        guard isSearching, markedText.isEmpty, isOnIcons, let index = selectedIndex,
+        guard isSearching, !isComposing, isOnIcons, let index = selectedIndex,
             let rest = PanelSearch.completion(of: query, in: titles[index]).map(Self.fieldText),
             !rest.isEmpty
         else { return nil }
@@ -185,7 +185,7 @@ public struct PanelNavigator: Equatable, Sendable {
     /// Back to the start, for a panel that closed.
     public mutating func reset() {
         query = ""
-        markedText = ""
+        isComposing = false
         selection = nil
         isSearchFieldOpen = false
         focus = nil
@@ -206,24 +206,20 @@ public struct PanelNavigator: Equatable, Sendable {
     public mutating func clearSearch() {
         let selectedTitle = selectedIndex.map { titles[$0] }
         query = ""
-        markedText = ""
+        isComposing = false
         refilter(keeping: selectedTitle)
     }
 
-    /// An input method started, changed or dropped what it is composing. Composing types
-    /// into the search like a key does: the field opens and the keys go to the icons.
-    public mutating func setMarkedText(_ text: String) {
-        markedText = Self.fieldText(text)
-        guard !markedText.isEmpty else { return }
-        isSearchFieldOpen = true
-        if !isOnIcons { focus = .icons }
-    }
-
-    /// ⌘V: the pasted text is added to the query.
-    public mutating func paste(_ text: String) {
-        isSearchFieldOpen = true
-        if !isOnIcons { focus = .icons }
-        setQuery(query + text)
+    /// The search field's text changed: `text` is what it holds, less what an input
+    /// method is still composing. Composing types into the search like a key does: the
+    /// field opens and the keys go to the icons.
+    public mutating func edit(_ text: String, isComposing composing: Bool) {
+        isComposing = composing
+        if composing {
+            isSearchFieldOpen = true
+            if !isOnIcons { focus = .icons }
+        }
+        setQuery(text)
     }
 
     /// The panel opened from the keyboard: show where Return would go.
@@ -231,8 +227,8 @@ public struct PanelNavigator: Equatable, Sendable {
         if selection == nil, !results.isEmpty { selection = 0 }
     }
 
-    /// Sets the query, keeping only printable text: an input method that rewrites what
-    /// was typed (holding a key to pick an accented letter) or a paste.
+    /// Sets the query, keeping only printable text: what the search field holds, pasted
+    /// text included.
     public mutating func setQuery(_ text: String) {
         var clean = String(text.filter(Self.isPrintable).prefix(Self.maxQueryLength))
         if clean.allSatisfy(\.isWhitespace) { clean = "" }
@@ -573,11 +569,12 @@ public enum PanelKeyRoute: Equatable, Sendable {
     case key(PanelNavigator.Key)
     /// ⌘F.
     case openSearch
-    /// ⌘V.
-    case paste
+    /// ⌘V, ⌘C, ⌘X, ⌘A, ⌘Z and ⇧⌘Z: the search field's own editing, which the app's
+    /// Edit menu sends it.
+    case editing
     /// A key that may type, but whose text only the system's text input can tell: a
     /// dead key (´ then e is é) and ⌥ with a letter (ą on a Polish keyboard). Plain
-    /// letters are `.key(.text)`; both go through the text input, so input methods
+    /// letters are `.key(.text)`; both go to the search field, so input methods
     /// (Japanese, Chinese, Korean) can compose.
     case textInput
     /// Not the panel's: menus, other shortcuts, keys with no meaning here.
@@ -588,7 +585,9 @@ public enum PanelKeyRoute: Equatable, Sendable {
         if modifiers.contains(.command) {
             switch keyCode {
             case 3 where modifiers == [.command]: self = .openSearch
-            case 9 where modifiers == [.command]: self = .paste
+            // V, C, X, A, Z; ⇧⌘Z redoes.
+            case _ where modifiers == [.command] && [9, 8, 7, 0, 6].contains(keyCode): self = .editing
+            case 6 where modifiers == [.command, .shift]: self = .editing
             default: self = .passThrough
             }
             return
@@ -621,10 +620,9 @@ public enum PanelKeyRoute: Equatable, Sendable {
         }
     }
 
-    /// Goes to the text input rather than straight to the panel: a key that may type,
-    /// except Space, which presses the row Tab chose. Delete too: Korean takes back the
-    /// last letter of a syllable (한 to 하) by rewriting it. What the text input leaves
-    /// alone comes back to the panel.
+    /// Goes to the search field rather than straight to the panel: a key that may type,
+    /// except Space, which presses the row Tab chose. Delete too, so it edits the field
+    /// as in any text field.
     public var mayType: Bool {
         switch self {
         case .textInput, .key(.deleteBackward): true

@@ -266,14 +266,10 @@ final class CubbyController {
             }
         }
         switch route {
-        case .passThrough, .textInput:
+        case .passThrough, .textInput, .editing:
             return .ignored
         case .openSearch:
             navigator.openSearch()
-            return .handled
-        case .paste:
-            guard let text = NSPasteboard.general.string(forType: .string) else { return .handled }
-            navigator.paste(text)
             return .handled
         case .key(let key):
             let effect = navigator.handle(key, isRepeat: isRepeat)
@@ -338,23 +334,16 @@ final class CubbyController {
         navigator.setZones(panelZones, rows: rows, tiles: settingsTiles(in: rows))
     }
 
-    /// Typing reaches the search: keys that may type go to the system's text input
-    /// first (`StatusItemController.panelKey`), which hands back the text.
+    /// Typing reaches the search: keys that may type go to the search field
+    /// (`StatusItemController.panelKey`), which hands back its text.
     var acceptsTyping: Bool { isReady && hasIconKeys }
 
-    /// What an input method is composing, shown in the search field until it is done.
-    func composeSearch(_ text: String) {
-        // Dropping what was composed always goes through, so no underline stays behind.
-        guard acceptsTyping || text.isEmpty else { return }
-        updateNavigatorZones()
-        navigator.setMarkedText(text)
-    }
-
-    /// An input method rewrote what was typed (holding a key to pick an accented letter).
-    func replaceSearch(with text: String) {
+    /// The search field's text changed: `text` is what it holds less what an input method
+    /// is still composing.
+    func editSearch(_ text: String, isComposing: Bool) {
         guard acceptsTyping else { return }
         updateNavigatorZones()
-        navigator.setQuery(text)
+        navigator.edit(text, isComposing: isComposing)
     }
 
     /// Drops what an input method is composing, so it never comes back into a search

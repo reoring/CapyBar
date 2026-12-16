@@ -24,7 +24,7 @@ scripts/bundle.sh                                                            # b
 | Re-hiding after sleep, restarts, user switch | `CapyBarCore/RestrictionKeeper.swift`, `MenuBarAgentWatch.swift`; events wired in `CapyBar/CubbyController.swift` |
 | Finding other apps' icons (Accessibility) | `CapyBarCore/MenuBarScanner.swift` |
 | Opening a hidden icon's menu | `CapyBarCore/ItemPresser.swift` |
-| Panel keys and search | `CapyBarCore/PanelNavigator.swift`, `PanelSearch.swift`; key monitor in `CapyBar/StatusItemController.swift` |
+| Panel keys and search | `CapyBarCore/PanelNavigator.swift`, `PanelSearch.swift`; key monitor in `CapyBar/StatusItemController.swift`, search field in `CapyBar/SearchTextField.swift` |
 | VPN status (shield on the capybara, VPN row in the panel) | `CapyBarCore/NetworkWatch.swift`, `VPNStatus.swift`; wired in `CapyBar/CubbyController.swift` (VPN section), drawn in `StatusItemController.swift`, `CapybaraIcon.swift`, `PanelView.swift` |
 | Microphone and camera (dot on the capybara, row in the panel that opens macOS's menu for them) | `CapyBarCore/CaptureWatch.swift`, `CaptureControls.swift`; wired in `CapyBar/CubbyController.swift` (Microphone and camera section), drawn in `CapybaraIcon.swift`, `PanelView.swift` |
 | Clicking the clock while icons are hidden (opens Notification Center) | `CapyBarCore/ClockBridge.swift` (`ClockGate` decides which clicks the tap holds, `ClockEngine` runs a session), lift and resume in `Restriction.swift`; wired in `CapyBar/CubbyController.swift` (Clock section) |
@@ -70,7 +70,7 @@ scripts/bundle.sh                                                            # b
 
 - Tests are a plain executable using `check()` and `section()` from `TestKit.swift`, because the Command Line Tools ship without XCTest.
 - Without the maintainer's signing certificate, builds are ad-hoc signed, so every rebuild needs Accessibility granted again. `bundle.sh --install` removes the stale entry.
-- Panel keys go through an AppKit key monitor, not SwiftUI focus, because a popover doesn't reliably give SwiftUI focus. `PanelKeyRoute` and `PanelNavigator` hold the logic; the views only draw the state.
+- Panel keys go through an AppKit key monitor, not SwiftUI focus, because a popover doesn't reliably give SwiftUI focus. `PanelKeyRoute` and `PanelNavigator` hold the logic; the views only draw the state. The search field is a real `NSTextField` that the monitor hands only the keys that may type, so typing in any language comes from AppKit.
 - Log lines carrying an `[event=…]` marker (`LogEvent`) are read by `scripts/check-reliability.sh`: keep the marker when rewording them.
 - Logs: `log show --info --last 30m --predicate 'subsystem == "app.capybar.CapyBar" AND process == "CapyBar"'`. Settings live in `defaults read app.capybar.CapyBar`.
 - Hold Option while launching to start with every icon visible.
