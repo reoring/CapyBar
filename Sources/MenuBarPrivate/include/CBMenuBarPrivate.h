@@ -27,6 +27,13 @@ NS_SWIFT_NAME(MenuBarPrivate)
                                               completion:(void (^NS_SWIFT_SENDABLE)(NSError *_Nullable error))completion
     NS_SWIFT_NAME(activate(allowing:systemItems:completion:));
 
+/// A notification when this MenuBarAgent creates a Live Activity, even while
+/// assessment mode suppresses its UI. Release the token to stop listening.
+/// The handler receives no log entry, identifier or activity content.
++ (nullable NSObject *)observeActivityStartsForPID:(pid_t)pid
+                                          handler:(void (^NS_SWIFT_SENDABLE)(void))handler
+    NS_SWIFT_NAME(observeActivityStarts(pid:handler:));
+
 /// Releases an assertion previously returned by `activate…`. Safe to call with nil and
 /// more than once.
 + (void)invalidate:(nullable NSObject *)assertion;

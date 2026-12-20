@@ -160,7 +160,8 @@ struct PanelView: View {
             // The way back sits right here; the way in is a secondary switch in settings.
             // One row, as tall as a row of icons, like "Choose Apps…" in an empty cubby.
             HStack(spacing: PanelMetrics.gearSpacing) {
-                Text("All icons are showing.").foregroundStyle(.secondary)
+                Text(controller.waitingForIsland ? "Dynamic Island is active." : "All icons are showing.")
+                    .foregroundStyle(.secondary)
                 Spacer(minLength: 0)
                 Button("Hide Again") { controller.isPaused = false }
                     .controlSize(.small)

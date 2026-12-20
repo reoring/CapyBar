@@ -24,6 +24,22 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)invalidate;
 @end
 
+@protocol CBEventStream <NSObject>
+- (nullable instancetype)initWithLiveSource:(NSObject *)source;
+- (void)setFilterPredicate:(NSPredicate *)predicate;
+- (void)setEventHandler:(void (^)(id))handler;
+- (void)activate;
+- (void)invalidate;
+@end
+
+@interface CBActivityObservation : NSObject
+@property (nonatomic, strong) id<CBEventStream> stream;
+@end
+
+@implementation CBActivityObservation
+- (void)dealloc { [_stream invalidate]; }
+@end
+
 NS_ASSUME_NONNULL_END
 
 // Objective-C type encodings verified on macOS 27.2.1 (26B131). They pin argument and
@@ -72,6 +88,41 @@ static BOOL HasMethod(Class cls, NSString *selector, const char *encoding) {
 
     [assertion activateWithConfiguration:config completionHandler:[completion copy]];
     return assertion;
+}
+
++ (nullable NSObject *)observeActivityStartsForPID:(pid_t)pid handler:(void (^)(void))handler {
+    // This optional API is independent of the assertion. Filter on the constant
+    // format string, never on the rendered message or its arguments.
+    static Class sourceClass, streamClass;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        if (!dlopen("/System/Library/PrivateFrameworks/LoggingSupport.framework/LoggingSupport",
+                    RTLD_NOW | RTLD_LOCAL)) { return; }
+        Class source = NSClassFromString(@"OSLogEventLiveSource");
+        Class stream = NSClassFromString(@"OSLogEventLiveStream");
+        if (source && stream && HasMethod(source, @"init", "@16@0:8")
+            && HasMethod(stream, @"initWithLiveSource:", "@24@0:8@16")
+            && HasMethod(stream, @"setFilterPredicate:", "v24@0:8@16")
+            && HasMethod(stream, @"setEventHandler:", "v24@0:8@?16")
+            && HasMethod(stream, @"activate", "v16@0:8")
+            && HasMethod(stream, @"invalidate", "v16@0:8")) {
+            sourceClass = source;
+            streamClass = stream;
+        }
+    });
+    if (!streamClass) { return nil; }
+    NSObject *source = [[sourceClass alloc] init];
+    if (!source) { return nil; }
+    id<CBEventStream> stream = [(id<CBEventStream>)[streamClass alloc] initWithLiveSource:source];
+    if (!stream) { return nil; }
+    [stream setFilterPredicate:[NSPredicate predicateWithFormat:
+        @"processIdentifier == %d AND subsystem == 'com.apple.menubar' AND category == 'liveActivities' "
+         "AND formatString BEGINSWITH 'Create client element for Live Activity:'", pid]];
+    [stream setEventHandler:^(id event) { handler(); }];
+    CBActivityObservation *token = [CBActivityObservation new];
+    token.stream = stream;
+    [stream activate];
+    return token;
 }
 
 + (void)invalidate:(nullable NSObject *)assertion {

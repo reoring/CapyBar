@@ -354,6 +354,7 @@ final class CubbyController {
     /// The panel opened: from the shortcut, the search field shows and the first icon is
     /// selected, so typing and Return both work at once.
     func panelOpened(fromKeyboard: Bool) {
+        islandWatch?.refresh()
         if fromKeyboard { navigator.openSearch() }
         isPanelOpen = true
         if isAddingAccess { watchGrantWhileAdding() }
@@ -377,13 +378,23 @@ final class CubbyController {
         refusedHotkey = nil
     }
 
-    /// Temporarily shows every icon. Not remembered across launches.
-    var isPaused = false {
-        didSet {
-            guard isPaused != oldValue else { return }
-            if isPaused {
+    @ObservationIgnored private var islandWatch: IslandWatch?
+    private var islandPause = false
+    private var manualPause = false
+    var waitingForIsland: Bool { islandPause && !manualPause }
+
+    /// A Live Activity ending must never undo Show All Icons or Option at launch.
+    var isPaused: Bool {
+        get { manualPause || islandPause }
+        set {
+            guard newValue != isPaused else { return }
+            manualPause = newValue
+            if newValue {
                 keeper.cancel()
                 notes.everythingShown()
+            } else {
+                islandWatch?.skip()
+                islandPause = false
             }
             apply()
         }
@@ -593,6 +604,27 @@ final class CubbyController {
         captureWatch.start()
     }
 
+    /// Listen before the first assertion, including when the first app is hidden
+    /// after launch. A new activity must clear the assertion before AX can see it.
+    private func updateIslandWatch() {
+        guard canHide, isReady, !hidden.isEmpty else {
+            islandWatch?.stop()
+            islandWatch = nil
+            islandPause = false
+            return
+        }
+        guard islandWatch == nil else { return }
+        let watch = IslandWatch { [weak self] showing in
+            guard let self else { return }
+            islandPause = showing
+            guard !manualPause else { return }
+            if showing { keeper.cancel() }
+            apply()
+        }
+        islandWatch = watch
+        islandPause = watch.start()
+    }
+
     /// The restriction lives in MenuBarAgent and may not outlast sleep or a switch to
     /// another user, so it is sent again when either ends. Microphone and camera listeners
     /// are added again then too, in case a change went by while devices came back.
@@ -605,6 +637,7 @@ final class CubbyController {
         workspaceObservers = events.map { name, trigger in
             center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
+                    self?.islandWatch?.resync()
                     self?.keeper.trigger(trigger)
                     self?.captureWatch.resync()
                 }
@@ -635,6 +668,8 @@ final class CubbyController {
         runningObservation = nil
         workspaceObservers.forEach(NSWorkspace.shared.notificationCenter.removeObserver)
         workspaceObservers = []
+        islandWatch?.stop()
+        islandWatch = nil
         keeper.cancel()
         networkWatch.stop()
         captureWatch.stop()
@@ -763,6 +798,7 @@ final class CubbyController {
     private func scheduleRunningAppsCheck() {
         if agentWatch.observe(MenuBarAgentWatch.currentPID()) {
             logger.info("MenuBarAgent restarted \(LogEvent.agentRestarted.tag(), privacy: .public)")
+            islandWatch?.resync()
             keeper.trigger(.agentRestarted)
         }
         if !hidden.isEmpty, !runningBundleIDs.subtracting(lastRunning).isDisjoint(with: hidden) {
@@ -927,7 +963,6 @@ final class CubbyController {
             return
         }
         if isTrusted { Self.announce("CapyBar can hide icons now") }
-        // Hiding follows access both ways: icons come back the moment it goes.
         apply()
         // The clock's event tap needs Accessibility, and must not outlive it: a tap left
         // behind by a revoked grant can stall clicks.
@@ -983,6 +1018,7 @@ final class CubbyController {
     /// The completion always runs, also when nothing needs hiding or the call fails.
     /// A refused restriction leaves every icon visible, so the keeper tries again.
     func apply(completion: (@MainActor () -> Void)? = nil) {
+        updateIslandWatch()
         send(force: false) { [weak self] failure in
             if case .rejected = failure { self?.keeper.trigger(.failed) }
             completion?()

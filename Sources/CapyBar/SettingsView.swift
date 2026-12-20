@@ -309,6 +309,7 @@ private struct TipsButton: View {
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     note("Return or Space presses. Tab finishes the name you’re typing, then jumps to the next part.")
+                    note("Live Activities in Dynamic Island show all icons. Hide Again skips the current activity.")
                     if hotkey == nil {
                         note("Set a keyboard shortcut in settings to open CapyBar from any app.")
                     }

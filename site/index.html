@@ -817,6 +817,10 @@ brew install --cask stepn1k/capybar/capybar</code></pre><button class="copy" typ
         <p>Yes, but your hidden icons show while it is open. macOS 27 blocks Notification Center while icons are hidden, so CapyBar brings them back until you close it. A two-finger swipe from the right edge of the trackpad opens it without showing them.</p>
       </details>
       <details>
+        <summary>Why are all my icons showing while Dynamic Island is active?</summary>
+        <p>macOS hides Live Activities along with icons. On Macs with Dynamic Island, CapyBar shows all icons while a Live Activity is showing and hides them again when the last one clears. The blue System &amp; App Protection Override indicator alone doesn't keep icons visible. <b>Hide Again</b> skips the current activity. Detecting new activities while icons are hidden needs access to the system log stream, normally available to administrator accounts. If unavailable, choose <b>Show All Icons</b> from the capybara's right-click menu.</p>
+      </details>
+      <details>
         <summary>Why did Focus or Now Playing disappear from the menu bar?</summary>
         <p>While any app is hidden, macOS also hides some of its own icons, like Focus and Now Playing.</p>
       </details>

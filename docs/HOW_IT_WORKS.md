@@ -10,6 +10,14 @@ MenuBarAgent matches allowlisted apps by bundle ID through LaunchServices, so Ca
 
 While any assertion is held, macOS also hides some of its own items, such as Focus and Now Playing, whatever the allowlist says. No setting of the assertion keeps them.
 
+## Dynamic Island
+
+<img src="dynamic-island.png" width="290" alt="CapyBar shows “Dynamic Island is active” with a Hide Again button.">
+
+The assertion suppresses Live Activities even for allowed apps. While hiding is configured on a Mac with Dynamic Island, CapyBar subscribes to one event in the current MenuBarAgent's live log: the creation of a Live Activity item. This happens even while the item itself is suppressed. The filter matches the message format, not its contents, and doesn't depend on the app or activity type. The private LoggingSupport interface is checked before use. If macOS denies the stream (for example on a standard account) or changes the event, the initial check still works but new activities can be missed.
+
+On startup or a creation event CapyBar leaves all icons visible for 1.5 seconds so macOS can draw the Island and publish its Accessibility roles. If a visible item still lacks its role or label, CapyBar checks again two seconds later. It watches the items around the camera, including a second activity to the side. The blue System & App Protection Override indicator can stay up indefinitely, so CapyBar skips just that item by comparing its Accessibility label with the system agent's localized Live Activity name. When the last other activity disappears, hiding resumes. **Hide Again** skips the current presentation without disabling future events. **Show All Icons** stays in effect until you turn it off.
+
 ## Permission
 
 CapyBar hides icons only with full Accessibility access, and every icon shows again the moment access goes. On macOS 27.0–27.2 it checks `AXIsProcessTrusted()`. macOS 27.3 split the grant into "System & App Protection Override" (every app) and a grant for chosen apps, and `AXIsProcessTrusted()` is true for either. CapyBar reads every app's icons and its clock tap needs the full grant, so on 27.3 it also checks the all-applications target with `AXIsProcessTrustedWithOptions`; a grant for some apps only hides nothing. 27.3 also no longer shows the system's request to an app like CapyBar, so the panel walks you through adding it to the list by hand.
