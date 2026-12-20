@@ -1003,7 +1003,7 @@ final class SystemClockEnvironment: ClockEnvironment, @unchecked Sendable {
     }
 
     func clockFrames() -> [CGRect] {
-        clockElements().compactMap(MenuBarScanner.frame(of:))
+        clockElements().compactMap { MenuBarScanner.frame(of: $0) }
     }
 
     /// bar > group > menu extra.

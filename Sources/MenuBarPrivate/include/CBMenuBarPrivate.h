@@ -1,4 +1,7 @@
 #import <Foundation/Foundation.h>
+#import <CoreGraphics/CGGeometry.h>
+
+@class NSScreen;
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -27,12 +30,16 @@ NS_SWIFT_NAME(MenuBarPrivate)
                                               completion:(void (^NS_SWIFT_SENDABLE)(NSError *_Nullable error))completion
     NS_SWIFT_NAME(activate(allowing:systemItems:completion:));
 
-/// A notification when this MenuBarAgent creates a Live Activity, even while
-/// assessment mode suppresses its UI. Release the token to stop listening.
-/// The handler receives no log entry, identifier or activity content.
+/// AppKit's minimal center HUD obstruction in screen coordinates. Zero if
+/// the display has none or the optional selector is unavailable.
++ (CGRect)centerHUDFrameForScreen:(NSScreen *)screen NS_SWIFT_NAME(centerHUDFrame(for:));
+
+/// Release the token to stop listening. Invalidation can also happen on
+/// denial or disconnection. Neither callback receives the log contents.
 + (nullable NSObject *)observeActivityStartsForPID:(pid_t)pid
                                           handler:(void (^NS_SWIFT_SENDABLE)(void))handler
-    NS_SWIFT_NAME(observeActivityStarts(pid:handler:));
+                                      invalidated:(void (^NS_SWIFT_SENDABLE)(void))invalidated
+    NS_SWIFT_NAME(observeActivityStarts(pid:handler:invalidated:));
 
 /// Releases an assertion previously returned by `activate…`. Safe to call with nil and
 /// more than once.

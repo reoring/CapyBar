@@ -1,5 +1,6 @@
 #import "CBMenuBarPrivate.h"
 
+#import <AppKit/NSScreen.h>
 #import <dispatch/dispatch.h>
 #import <dlfcn.h>
 #import <objc/runtime.h>
@@ -24,10 +25,15 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)invalidate;
 @end
 
+@protocol CBCenterHUDScreen <NSObject>
+- (CGRect)_centerHUDMinimalObstructionFrame;
+@end
+
 @protocol CBEventStream <NSObject>
 - (nullable instancetype)initWithLiveSource:(NSObject *)source;
 - (void)setFilterPredicate:(NSPredicate *)predicate;
 - (void)setEventHandler:(void (^)(id))handler;
+- (void)setInvalidationHandler:(void (^)(void))handler;
 - (void)activate;
 - (void)invalidate;
 @end
@@ -90,7 +96,16 @@ static BOOL HasMethod(Class cls, NSString *selector, const char *encoding) {
     return assertion;
 }
 
-+ (nullable NSObject *)observeActivityStartsForPID:(pid_t)pid handler:(void (^)(void))handler {
++ (CGRect)centerHUDFrameForScreen:(NSScreen *)screen {
+    // Verified on macOS 27.3. A fixed notch is not a center HUD.
+    if (!HasMethod(screen.class, @"_centerHUDMinimalObstructionFrame",
+                   "{CGRect={CGPoint=dd}{CGSize=dd}}16@0:8")) { return CGRectZero; }
+    return [(id<CBCenterHUDScreen>)screen _centerHUDMinimalObstructionFrame];
+}
+
++ (nullable NSObject *)observeActivityStartsForPID:(pid_t)pid
+                                          handler:(void (^)(void))handler
+                                      invalidated:(void (^)(void))invalidated {
     // This optional API is independent of the assertion. Filter on the constant
     // format string, never on the rendered message or its arguments.
     static Class sourceClass, streamClass;
@@ -104,6 +119,7 @@ static BOOL HasMethod(Class cls, NSString *selector, const char *encoding) {
             && HasMethod(stream, @"initWithLiveSource:", "@24@0:8@16")
             && HasMethod(stream, @"setFilterPredicate:", "v24@0:8@16")
             && HasMethod(stream, @"setEventHandler:", "v24@0:8@?16")
+            && HasMethod(stream, @"setInvalidationHandler:", "v24@0:8@?16")
             && HasMethod(stream, @"activate", "v16@0:8")
             && HasMethod(stream, @"invalidate", "v16@0:8")) {
             sourceClass = source;
@@ -119,6 +135,7 @@ static BOOL HasMethod(Class cls, NSString *selector, const char *encoding) {
         @"processIdentifier == %d AND subsystem == 'com.apple.menubar' AND category == 'liveActivities' "
          "AND formatString BEGINSWITH 'Create client element for Live Activity:'", pid]];
     [stream setEventHandler:^(id event) { handler(); }];
+    [stream setInvalidationHandler:[invalidated copy]];
     CBActivityObservation *token = [CBActivityObservation new];
     token.stream = stream;
     [stream activate];

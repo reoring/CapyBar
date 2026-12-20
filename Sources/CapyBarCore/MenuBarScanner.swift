@@ -189,11 +189,11 @@ public enum MenuBarScanner {
     }
 
     /// Global frame, top-left origin (the same space as CGEvent).
-    static func frame(of element: AXUIElement) -> CGRect? {
+    static func frame(of element: AXUIElement, before deadline: ContinuousClock.Instant? = nil) -> CGRect? {
         var origin = CGPoint.zero
         var size = CGSize.zero
-        guard let position = valueAttribute(element, kAXPositionAttribute),
-            let extent = valueAttribute(element, kAXSizeAttribute),
+        guard let position = valueAttribute(element, kAXPositionAttribute, before: deadline),
+            let extent = valueAttribute(element, kAXSizeAttribute, before: deadline),
             AXValueGetValue(position, .cgPoint, &origin),
             AXValueGetValue(extent, .cgSize, &size)
         else { return nil }
@@ -205,7 +205,7 @@ public enum MenuBarScanner {
     static func rawAttribute(
         _ element: AXUIElement, _ name: String, before deadline: ContinuousClock.Instant? = nil
     ) -> CFTypeRef? {
-        // A menu read shares one deadline across all of its IPC calls.
+        // One deadline across all IPC calls in a read.
         if let deadline {
             let remaining = ContinuousClock.now.duration(to: deadline)
             guard remaining > .zero else { return nil }
@@ -227,8 +227,11 @@ public enum MenuBarScanner {
         return unsafeDowncast(value, to: AXUIElement.self)
     }
 
-    private static func valueAttribute(_ element: AXUIElement, _ name: String) -> AXValue? {
-        guard let value = rawAttribute(element, name), CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+    private static func valueAttribute(
+        _ element: AXUIElement, _ name: String, before deadline: ContinuousClock.Instant?
+    ) -> AXValue? {
+        guard let value = rawAttribute(element, name, before: deadline), CFGetTypeID(value) == AXValueGetTypeID()
+        else { return nil }
         return unsafeDowncast(value, to: AXValue.self)
     }
 
@@ -241,9 +244,16 @@ public enum MenuBarScanner {
     static func elementsAttribute(
         _ element: AXUIElement, _ name: String, before deadline: ContinuousClock.Instant? = nil
     ) -> [AXUIElement] {
+        readElements(element, name, before: deadline) ?? []
+    }
+
+    /// A failed read is not evidence that the last item disappeared.
+    static func readElements(
+        _ element: AXUIElement, _ name: String, before deadline: ContinuousClock.Instant?
+    ) -> [AXUIElement]? {
         guard let value = rawAttribute(element, name, before: deadline), CFGetTypeID(value) == CFArrayGetTypeID(),
             let array = value as? [CFTypeRef]
-        else { return [] }
+        else { return nil }
         return array.compactMap { item in
             CFGetTypeID(item) == AXUIElementGetTypeID() ? unsafeDowncast(item, to: AXUIElement.self) : nil
         }

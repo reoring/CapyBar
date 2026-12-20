@@ -13,7 +13,7 @@ Hidden icons must stay hidden through the things a Mac does every day. CapyBar's
 | A hidden app updates and relaunches | Nothing: apps are hidden by bundle ID | Hidden again the moment it launches; the allowlist doesn't change, so the bar isn't re-laid out |
 | Accessibility taken away while CapyBar runs | Nothing, but the clock's click tap must not outlive the grant: macOS would refuse every click it passes on | The tap is up only while the pointer is over the menu bar, so moving away takes it down; every new tap is checked by macOS against the real grant |
 | Any request refused or unanswered (3 s) | Every icon is shown (fail-open) | Retries |
-| Dynamic Island shows a Live Activity | CapyBar releases the restriction so macOS can display the activity | Hides again after the last activity clears, except during a manual pause. Reconnects to the current MenuBarAgent after wake, session changes and restarts |
+| Dynamic Island shows a Live Activity | CapyBar releases the restriction so macOS can display the activity | Hides again after the last activity clears, except during a manual pause. Reconnects after wake, session changes and MenuBarAgent restarts without pausing for an empty Island. If observation fails, the panel explains how to show or hide icons manually |
 | A click on the clock | CapyBar itself, while Notification Center is open, so macOS takes the click | Sends it again when Notification Center (and any menu opened from the bar meanwhile) closes, or if nothing opened; after 10 minutes at most. Other resends wait for it |
 | A click on the camera and microphone row | CapyBar itself, while macOS's camera and microphone menu is open, so MenuBarAgent draws the pill it opens from | Sends it again when the menu closes, or at once if the pill or the menu doesn't show up; after 10 minutes at most. Other resends wait for it |
 
@@ -23,7 +23,7 @@ The logic is `RestrictionKeeper` in `Sources/CapyBarCore`; the events are wired 
 
 ## How it's checked
 
-**Automated** (`swift run CapyBarTests`, runs in CI): `IslandTests` covers Dynamic Island transitions. `ReliabilityTests` covers retries, refusals and timeouts that fail open, and a stale reply arriving after a newer event. Most of it runs on a test clock with the shipping delays, so it checks exact timing without waiting; one section keeps the real timers.
+**Automated** (`swift run CapyBarTests`, runs in CI): `IslandTests` covers Dynamic Island transitions, subscription and Accessibility failures. `ReliabilityTests` covers retries, refusals and timeouts that fail open, and a stale reply arriving after a newer event. Most of it runs on a test clock with the shipping delays, so it checks exact timing without waiting; one section keeps the real timers.
 
 **On a real Mac** (`scripts/check-reliability.sh`), with CapyBar in /Applications and a running app hidden:
 

@@ -126,7 +126,7 @@ struct PanelView: View {
     private var lines: [String] {
         // With the move on offer, its row carries the install message.
         let install = controller.canMoveToApplications ? nil : controller.installMessage
-        let problems = [install, controller.hidingProblem].compactMap { $0 }
+        let problems = [install, controller.hidingProblem, controller.islandProblem].compactMap { $0 }
         return problems
             + controller.notes.lines.filter { !problems.contains($0) && $0 != controller.installMessage }
     }

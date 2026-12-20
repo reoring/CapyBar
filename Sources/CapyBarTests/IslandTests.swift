@@ -1,157 +1,243 @@
 import CapyBarCore
 import Foundation
 
+// Points measured on a 14-inch PROLED display. The side item can have a
+// frame well before it has a role or a name.
+private let display = CGRect(x: 0, y: 0, width: 1512, height: 993)
+private let hud = CGRect(x: 726.5, y: 953, width: 59, height: 32)
+private let compact = CGRect(x: 696.5, y: 6, width: 119.5, height: 34)
+private let side = CGRect(x: 797, y: 6, width: 34, height: 34)
+private let area = IslandArea(display: display, primaryTop: display.maxY, topInset: 40, centerHUD: hud)!
+private let indicator = "System & App Protection Override"
+
 @MainActor
 private final class FakeIsland: IslandSource {
-    let area = IslandArea(
-        gap: CGRect(x: 726.5, y: 0, width: 59, height: 40),
-        bar: CGRect(x: 0, y: 0, width: 1512, height: 40))
-    let protectionName = "System & App Protection Override"
-    var items: [(frame: CGRect, label: String?)] = []
+    var connection = IslandConnection.listening
+    var signal: (@MainActor @Sendable (IslandSignal) -> Void)?
     var changed: (@MainActor () -> Void)?
-    var hasIsland = true
-    var started: (@MainActor @Sendable () -> Void)?
+    var items: [(CGRect, String)] = []
+    var drawing: CGRect?
+    var readable = true
+    var observed = true
 
-    func observeStarts(_ started: @escaping @MainActor @Sendable () -> Void) {
-        self.started = started
+    func connect(_ signal: @escaping @MainActor @Sendable (IslandSignal) -> Void) -> IslandConnection {
+        self.signal = signal
+        return connection
     }
 
-    var drawing: CGRect?
-
-    func observeActivity(changed: @escaping @MainActor () -> Void) -> IslandSnapshot {
+    func observeActivity(changed: @escaping @MainActor () -> Void) -> IslandSnapshot? {
+        guard readable else { return nil }
         var snapshot = IslandSnapshot()
-        for item in items {
-            snapshot.include(
-                item.frame, in: area, subrole: "AXLiveActivity", label: item.label, protectionName: protectionName)
+        snapshot.observed = observed
+        for (frame, label) in items {
+            snapshot.include(frame, in: area, subrole: "AXLiveActivity", label: label, protectionName: indicator)
         }
         if let drawing {
-            snapshot.include(drawing, in: area, subrole: nil, label: nil, protectionName: protectionName)
+            snapshot.include(drawing, in: area, subrole: nil, label: nil, protectionName: indicator)
         }
-        self.changed = changed
+        self.changed = observed ? changed : nil
         return snapshot
     }
 
     func stopObservingItems() { changed = nil }
 
     func stop() {
-        started = nil
+        signal = nil
         stopObservingItems()
     }
 }
 
 @MainActor
-func islandTests() {
-    section("Dynamic Island")
-    // The 14-inch PROLED panel, in points, with an active compact presentation.
+private final class Session {
     let source = FakeIsland()
-    let area = source.area
-    let item = CGRect(x: 696.5, y: 6, width: 119.5, height: 34)
-    let side = CGRect(x: 797, y: 6, width: 34, height: 34)
-    func waits(_ frame: CGRect, in region: IslandArea) -> Bool {
-        region.shouldWait(for: frame, subrole: nil, label: nil, protectionName: nil)
-    }
-    check(waits(item, in: area), "a compact Island still delays hiding without a subrole")
-    check(!waits(area.gap, in: area), "the idle camera gap alone does not delay hiding")
-    check(!waits(item, in: IslandArea(gap: .zero, bar: area.bar)), "no cutout on an external display")
-    check(
-        !waits(item, in: IslandArea(gap: area.gap.insetBy(dx: -70, dy: 0), bar: area.bar)),
-        "an ordinary notch is not an activity")
-    check(!waits(side, in: area), "an ordinary icon beside the camera does not count")
-    let external = item.offsetBy(dx: 0, dy: 993)
-    check(
-        !area.shouldWait(for: external, subrole: "AXLiveActivity", label: nil, protectionName: nil),
-        "a menu item on a different display does not count")
-    let japanese = "システムとアプリの保護の上書き"
-    check(
-        !area.shouldWait(for: item, subrole: "AXLiveActivity", label: japanese, protectionName: japanese),
-        "the permission indicator is recognized in the system language")
-    check(
-        area.shouldWait(for: item, subrole: "AXLiveActivity", label: nil, protectionName: nil),
-        "unknown labels never match a missing system name")
-    check(
-        area.shouldWait(for: item, subrole: "AXLiveActivity", label: japanese + " Timer", protectionName: japanese),
-        "a similar activity name is not the permission indicator")
     let clock = ManualClock()
-    var changes: [Bool] = []
-    let watch = IslandWatch(source: source, scheduler: clock) { changes.append($0) }
-    source.items = [(item, source.protectionName)]
-    check(watch.start(), "give the Island time to draw before hiding on launch")
-    clock.advance(by: .seconds(2))
-    check(changes == [false], "the permission indicator alone does not keep icons visible")
+    var changes: [IslandWatch.State] = []
+    lazy var watch = IslandWatch(source: source, scheduler: clock) { [unowned self] in changes.append($0) }
 
-    source.started?()
-    check(changes == [false, true], "a start while hidden opens the bar before a new AX item exists")
-    clock.advance(by: .milliseconds(800))
-    watch.refresh()
-    clock.advance(by: .milliseconds(400))
-    check(changes.last == true, "a premature AX refresh does not end the opening animation")
-    source.drawing = side
-    clock.advance(by: .milliseconds(800))
-    check(changes == [false, true], "the side pill can still lack its AX subrole after 1.5 seconds")
-    source.drawing = nil
-    source.items.append((side, "Clock"))
-    clock.advance(by: .seconds(3600))
-    check(changes == [false, true] && clock.waiting == 0, "a delayed timer beside the indicator stays without polling")
+    init(items: [(CGRect, String)] = []) {
+        source.items = items
+        changes.append(watch.start())
+    }
 
-    source.items = []
-    source.changed?()
-    source.started?()
-    source.items = [(item, "Delivery"), (side, "Music")]
-    clock.advance(by: .seconds(2))
-    source.items.removeFirst()
-    source.changed?()
-    clock.advance(by: .seconds(1))
-    check(changes == [false, true], "replacement and overlapping activities keep one continuous pause")
-    source.items = [(item, source.protectionName)]
-    source.changed?()
-    source.changed?()
-    clock.advance(by: .seconds(1))
-    check(changes == [false, true, false], "resume once when only the permission indicator remains")
+    var pauses: [Bool] { changes.map(\.waiting) }
+    var current: IslandWatch.State { changes.last! }
+}
 
-    changes.removeAll()
-    source.started?()
-    source.items = [(item, "An unknown app")]
-    clock.advance(by: .seconds(2))
-    let late = source.changed
-    source.changed?()
-    watch.skip()
-    late?()
-    clock.advance(by: .seconds(2))
-    check(changes == [true], "Hide Again cancels pending and late AX events")
-    source.started?()
-    source.items = []
-    clock.advance(by: .seconds(2))
-    check(changes == [true, true, false], "the next start still works and a suppressed activity cannot stick")
+@MainActor
+func islandAreaTests() {
+    section("Dynamic Island: display and items")
+    let notch = IslandArea(display: display, primaryTop: display.maxY, topInset: 40, centerHUD: .zero)
+    check(notch == nil, "a safe area without a center HUD is not an Island")
+    let wide = IslandArea(
+        display: display, primaryTop: display.maxY, topInset: 40, centerHUD: hud.insetBy(dx: -70, dy: 0))
+    check(wide != nil, "a system-reported HUD does not depend on a cutout width threshold")
+    let secondary = IslandArea(display: display, primaryTop: display.maxY + 1080, topInset: 40, centerHUD: hud)
+    check(secondary?.bar.minY == 1080, "an Island below the primary display uses AX coordinates")
 
-    changes.removeAll()
-    source.drawing = side
-    source.started?()
-    clock.advance(by: .seconds(30))
-    check(changes == [true, false] && clock.waiting == 0, "an unidentified item cannot cause endless retries")
-    source.drawing = nil
-    changes.removeAll()
-    let oldStart = source.started
-    watch.resync()
-    clock.advance(by: .seconds(2))
-    oldStart?()
-    check(changes == [true, false], "a restarted agent rejects events from the old stream")
-    source.started?()
-    source.hasIsland = false
-    watch.displayChanged()
-    clock.advance(by: .seconds(2))
-    check(changes.suffix(2) == [true, false] && source.started == nil, "closing the lid ends the Island pause")
-    source.hasIsland = true
-    watch.displayChanged()
-    source.items = [(item, "Sports")]
-    clock.advance(by: .seconds(2))
-    check(changes.last == true, "opening the lid discovers an existing activity")
-    let stale = source.started
-    changes.removeAll()
-    watch.stop()
-    stale?()
-    watch.refresh()
-    clock.advance(by: .seconds(2))
-    check(changes.isEmpty, "no automatic pause after access is revoked")
-    source.hasIsland = false
-    check(!watch.start() && source.started == nil, "no log subscription or delay without an Island")
+    func read(
+        _ frame: CGRect, role: String? = "AXLiveActivity", label: String? = nil, name: String? = nil
+    ) -> IslandSnapshot {
+        var snapshot = IslandSnapshot()
+        snapshot.include(frame, in: area, subrole: role, label: label, protectionName: name)
+        return snapshot
+    }
+    check(!read(area.gap, role: nil).awaitingRole, "an empty cutout does not delay hiding")
+    check(!read(compact.offsetBy(dx: 0, dy: 993)).visible, "an item on another display is ignored")
+    check(read(compact, role: nil).visible, "a compact activity stays visible without a subrole")
+    check(!read(side, role: "AXMenuExtra").visible, "an ordinary icon beside the camera does not count")
+    check(read(compact).visible, "missing labels never match a missing system name")
+    let japanese = "システムとアプリの保護の上書き"
+    check(!read(compact, label: japanese, name: japanese).visible, "skip the localized permission indicator")
+    check(read(compact, label: japanese + " Timer", name: japanese).visible, "similar names still count")
+}
+
+@MainActor
+func islandTests() {
+    section("Dynamic Island: initial check and presentation")
+    for items: [(CGRect, String)] in [[], [(compact, indicator)]] {
+        let s = Session(items: items)
+        s.watch.resync()
+        check(s.pauses == [false] && s.clock.waiting == 0, "idle launch and wake never flash all icons")
+    }
+    do {
+        let s = Session(items: [(compact, "Music")])
+        s.clock.advance(by: .seconds(3600))
+        check(s.pauses == [true] && s.clock.waiting == 0, "an existing activity pauses immediately without polling")
+        s.source.items = [(compact, indicator)]
+        s.source.changed?()
+        s.source.changed?()
+        s.clock.advance(by: IslandTiming.layoutChange)
+        check(s.pauses == [true, false], "resume once when only the permission indicator remains")
+    }
+    do {
+        let s = Session()
+        s.source.items = [(compact, "Sports")]
+        s.watch.resync()
+        check(s.pauses == [false, true], "wake picks up an existing activity without a creation event")
+    }
+    do {
+        let s = Session(items: [(compact, indicator)])
+        s.source.signal?(.started)
+        check(s.pauses == [false, true], "a start releases hiding before the AX item exists")
+        s.watch.refresh()
+        s.clock.advance(by: IslandTiming.opening - .milliseconds(1))
+        check(s.current.waiting, "a panel refresh cannot shorten the opening grace period")
+        s.source.drawing = side
+        s.clock.advance(by: .milliseconds(1))
+        check(s.current.waiting, "an unlabeled secondary item gets a second read")
+        s.source.drawing = nil
+        s.source.items.append((side, "Clock"))
+        s.clock.advance(by: IslandTiming.retry)
+        check(s.pauses == [false, true] && s.clock.waiting == 0, "a delayed timer stays beside the indicator")
+    }
+    do {
+        let s = Session(items: [(compact, "Music")])
+        s.source.items = []
+        s.source.changed?()
+        s.source.signal?(.started)
+        s.source.items = [(compact, "Delivery"), (side, "Sports")]
+        s.clock.advance(by: IslandTiming.opening)
+        s.source.items.removeFirst()
+        s.source.changed?()
+        s.clock.advance(by: IslandTiming.layoutChange)
+        check(s.pauses == [true], "replacement and overlapping activities keep one continuous pause")
+    }
+    do {
+        let s = Session(items: [(compact, "Stopwatch")])
+        let late = s.source.changed
+        s.source.changed?()
+        check(!s.watch.skip().waiting, "Hide Again ends the current pause immediately")
+        late?()
+        s.clock.advance(by: IslandTiming.layoutChange)
+        check(s.pauses == [true], "a pending or late event cannot undo Hide Again")
+        s.source.signal?(.started)
+        s.source.items = []
+        s.clock.advance(by: IslandTiming.opening)
+        check(s.pauses == [true, true, false], "the next start works and a suppressed activity cannot stick")
+    }
+}
+
+@MainActor
+func islandFailureTests() {
+    section("Dynamic Island: unavailable signals and recovery")
+    do {
+        let s = Session(items: [(compact, "Delivery")])
+        s.source.connection = .unavailable
+        s.watch.resync()
+        check(s.current.startsUnavailable && s.current.waiting, "subscription failure preserves a visible activity")
+        s.source.items = []
+        s.source.changed?()
+        s.clock.advance(by: IslandTiming.layoutChange)
+        check(!s.current.waiting && s.current.startsUnavailable, "AX still ends the pause without the stream")
+        s.source.connection = .listening
+        s.watch.resync()
+        check(!s.current.startsUnavailable, "a new connection clears the warning")
+    }
+    do {
+        let s = Session()
+        let old = s.source.signal
+        s.watch.resync()
+        old?(.disconnected)
+        old?(.started)
+        check(s.changes == [IslandWatch.State()], "disconnects and starts from the old PID are ignored")
+        s.source.signal?(.disconnected)
+        check(s.current.startsUnavailable && !s.current.waiting, "an unexpected disconnect warns without unhiding")
+    }
+    do {
+        let s = Session()
+        s.source.observed = false
+        s.source.items = [(compact, "Music")]
+        s.source.signal?(.started)
+        s.clock.advance(by: IslandTiming.opening)
+        s.source.observed = true
+        s.clock.advance(by: IslandTiming.retry)
+        s.source.items = []
+        s.source.changed?()
+        s.clock.advance(by: IslandTiming.layoutChange)
+        check(s.pauses == [false, true, false], "retrying AX observer creation restores automatic hiding")
+    }
+    do {
+        let s = Session(items: [(compact, "Music")])
+        s.source.observed = false
+        s.watch.refresh()
+        s.clock.advance(by: .seconds(30))
+        check(
+            s.current.waiting && s.current.updatesUnavailable, "failed notification registration offers manual resume")
+        check(s.clock.waiting == 0, "persistent AX failure does not start polling")
+        s.source.items = []
+        s.watch.refresh()
+        s.clock.advance(by: IslandTiming.layoutChange)
+        check(s.current == IslandWatch.State(), "a panel refresh can recover after the activity ends")
+    }
+    do {
+        let s = Session(items: [(compact, "Music")])
+        s.source.readable = false
+        s.watch.refresh()
+        s.clock.advance(by: .seconds(30))
+        check(s.current.waiting && s.current.updatesUnavailable, "a read timeout is not an empty Island")
+        check(s.watch.skip() == IslandWatch.State(), "Hide Again remains available during an AX outage")
+    }
+    do {
+        let s = Session()
+        s.source.drawing = side
+        s.source.signal?(.started)
+        s.clock.advance(by: .seconds(30))
+        check(s.pauses == [false, true, false] && s.clock.waiting == 0, "an unidentified item gets only one retry")
+    }
+    do {
+        let s = Session(items: [(compact, "Sports")])
+        s.source.connection = .noDisplay
+        s.source.signal?(.displayChanged)
+        check(s.pauses == [true, false], "closing the lid ends the Island pause")
+        s.source.connection = .listening
+        s.source.signal?(.displayChanged)
+        check(s.pauses == [true, false, true], "reopening the lid discovers an existing activity")
+        let stale = s.source.signal
+        s.watch.stop()
+        stale?(.started)
+        stale?(.displayChanged)
+        s.watch.refresh()
+        s.watch.resync()
+        check(s.source.signal == nil && s.clock.waiting == 0, "revocation stops display observation too")
+    }
 }

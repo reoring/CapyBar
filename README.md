@@ -129,7 +129,9 @@ Yes, but your hidden icons show while it is open. macOS 27 blocks Notification C
 <details>
 <summary><b>Why are all my icons showing while Dynamic Island is active?</b></summary>
 
-macOS hides Live Activities along with icons. On Macs with Dynamic Island, CapyBar shows all icons while a Live Activity is showing and hides them again when the last one clears. The blue System & App Protection Override indicator alone doesn't keep icons visible. **Hide Again** skips the current activity. Detecting new activities while icons are hidden needs access to the system log stream, normally available to administrator accounts. If unavailable, choose **Show All Icons** from the capybara's right-click menu.
+macOS hides Live Activities along with icons. On Macs with Dynamic Island, CapyBar shows all icons during a Live Activity and hides them again when the last one clears. The blue System & App Protection Override indicator alone doesn't keep icons visible. **Hide Again** skips the current activity.
+
+Detecting new activities while icons are hidden needs access to the system log stream, normally available to administrator accounts. If the panel says new activities may not appear, right-click the capybara and choose **Show All Icons**. If CapyBar can't tell when an activity ends, reopen the panel to check again or choose **Hide Again**.
 </details>
 
 <details>

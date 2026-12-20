@@ -379,22 +379,34 @@ final class CubbyController {
     }
 
     @ObservationIgnored private var islandWatch: IslandWatch?
-    private var islandPause = false
+    private var island = IslandWatch.State()
     private var manualPause = false
-    var waitingForIsland: Bool { islandPause && !manualPause }
+    var waitingForIsland: Bool { island.waiting && !manualPause }
+
+    var islandProblem: String? {
+        guard !manualPause else { return nil }
+        if island.updatesUnavailable {
+            return island.waiting
+                ? "Can’t tell when the Live Activity ends. Choose Hide Again to hide icons."
+                : "Can’t check Dynamic Island. Reopen the panel to try again."
+        }
+        if island.startsUnavailable && !island.waiting {
+            return "New Live Activities may not appear. Right-click the capybara and choose Show All Icons."
+        }
+        return nil
+    }
 
     /// A Live Activity ending must never undo Show All Icons or Option at launch.
     var isPaused: Bool {
-        get { manualPause || islandPause }
+        get { manualPause || island.waiting }
         set {
             guard newValue != isPaused else { return }
             manualPause = newValue
             if newValue {
                 keeper.cancel()
                 notes.everythingShown()
-            } else {
-                islandWatch?.skip()
-                islandPause = false
+            } else if let islandWatch {
+                island = islandWatch.skip()
             }
             apply()
         }
@@ -608,21 +620,23 @@ final class CubbyController {
     /// after launch. A new activity must clear the assertion before AX can see it.
     private func updateIslandWatch() {
         guard canHide, isReady, !hidden.isEmpty else {
-            islandWatch?.stop()
-            islandWatch = nil
-            islandPause = false
+            guard let islandWatch else { return }
+            islandWatch.stop()
+            self.islandWatch = nil
+            island = IslandWatch.State()
             return
         }
         guard islandWatch == nil else { return }
-        let watch = IslandWatch { [weak self] showing in
+        let watch = IslandWatch { [weak self] state in
             guard let self else { return }
-            islandPause = showing
-            guard !manualPause else { return }
-            if showing { keeper.cancel() }
+            let wasWaiting = island.waiting
+            island = state
+            guard !manualPause, wasWaiting != state.waiting else { return }
+            if state.waiting { keeper.cancel() }
             apply()
         }
         islandWatch = watch
-        islandPause = watch.start()
+        island = watch.start()
     }
 
     /// The restriction lives in MenuBarAgent and may not outlast sleep or a switch to
